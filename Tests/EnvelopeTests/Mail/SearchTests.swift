@@ -190,6 +190,58 @@ extension MailTests {
             #expect(listed.id.description == "V10:1")
         }
 
+        @Test("A home mailbox filter returns only messages at home in the listed mailboxes")
+        func homeMailboxFilterMatchesHomeMailboxes() throws {
+            let database = try Database(root: store.root)
+            #expect(try database.fetch(.init(homeMailboxIDs: [.v10(1)])).map(\.id.rowID) == [3, 1])
+            #expect(try database.fetch(.init(homeMailboxIDs: [.v10(2)])).map(\.id.rowID) == [2])
+            #expect(try database.fetch(.init(homeMailboxIDs: [.v10(1), .v10(2)])).map(\.id.rowID) == [3, 2, 1])
+            // A mailbox that is not in the index is allowed and matches nothing.
+            #expect(try database.fetch(.init(homeMailboxIDs: [.v10(999)])).isEmpty)
+        }
+
+        @Test("An empty home mailbox filter matches no messages")
+        func emptyHomeMailboxFilterMatchesNothing() throws {
+            let database = try Database(root: store.root)
+            let result = try database.search(.init(homeMailboxIDs: []))
+            #expect(result.records.isEmpty)
+            #expect(result.indexedMessageCount == 0)
+        }
+
+        @Test("A home mailbox filter combines with a mailbox filter")
+        func homeMailboxFilterCombinesWithMailboxFilter() throws {
+            let database = try Database(root: store.root)
+            // Mailbox 1 holds messages 1 and 3 and labels message 2, whose home is mailbox 2.
+            let request = Message.FetchRequest(mailboxID: .v10(1), homeMailboxIDs: [.v10(2)])
+            #expect(try database.fetch(request).map(\.id.rowID) == [2])
+            #expect(try database.search(request).indexedMessageCount == 1)
+        }
+
+        @Test("A home mailbox filter scopes the indexed message count")
+        func homeMailboxFilterScopesTheCount() throws {
+            let database = try Database(root: store.root)
+            let result = try database.search(.init(subject: "No match", homeMailboxIDs: [.v10(1)]))
+            #expect(result.records.isEmpty)
+            #expect(result.indexedMessageCount == 2)
+        }
+
+        @Test("A home mailbox from another store is rejected")
+        func homeMailboxFromAnotherStoreIsRejected() throws {
+            let database = try Database(root: store.root)
+            let other = try #require(Mailbox.ID("V9:1"))
+            #expect(throws: MailError.storeChanged) { try database.fetch(.init(homeMailboxIDs: [.v10(1), other])) }
+        }
+
+        @Test("Home mailbox identifiers are bound in ascending order")
+        func homeMailboxIdentifiersAreBound() {
+            let request = Message.FetchRequest(homeMailboxIDs: [.v10(7), .v10(3)])
+            let (sql, bindings) = request.statement(matchesLabels: true, countOnly: true)
+            #expect(sql.contains("m.mailbox IN (?, ?)"))
+            #expect(bindings.map { "\($0)" } == ["\(Database.Binding.integer(3))", "\(Database.Binding.integer(7))"])
+            let empty = Message.FetchRequest(homeMailboxIDs: [])
+            #expect(empty.statement(matchesLabels: true, countOnly: true).sql.contains("WHERE 0"))
+        }
+
         @Test("Search results report the local index coverage of their scope")
         func searchExplainsLocalIndexCoverage() throws {
             let database = try Database(root: store.root)

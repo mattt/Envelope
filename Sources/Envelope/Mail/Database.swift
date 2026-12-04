@@ -204,7 +204,7 @@ final class Database {
             // without other search filters or pagination.
             let count: Int?
             do {
-                let scope = Message.FetchRequest(mailboxID: request.mailboxID)
+                let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
                 let matchesLabels = try request.mailboxID != nil && hasLabels
                 let (sql, bindings) = scope.statement(matchesLabels: matchesLabels, countOnly: true)
                 count = Int(try query(sql, bindings) { $0.integer(0) ?? 0 }.first ?? 0)
@@ -224,7 +224,7 @@ final class Database {
     /// - Parameter request: The filters and pagination.
     /// - Returns: The matching messages, newest first.
     /// - Throws: A ``Message/FetchRequest/ValidationError`` if the request is invalid,
-    ///   ``MailError/storeChanged`` if the cursor is from another store,
+    ///   ``MailError/storeChanged`` if the cursor or a mailbox identifier is from another store,
     ///   ``MailError/mailboxNotFound`` if the mailbox is not in the index,
     ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
     func fetch(_ request: Message.FetchRequest) throws -> [Message] {
@@ -247,6 +247,11 @@ final class Database {
             guard !exists.isEmpty else {
                 throw MailError.mailboxNotFound
             }
+        }
+        if let homeMailboxIDs = request.homeMailboxIDs,
+            homeMailboxIDs.contains(where: { $0.store != versionURL.lastPathComponent })
+        {
+            throw MailError.storeChanged
         }
         let (sql, bindings) = request.statement(matchesLabels: try hasLabels)
         var records = try query(sql, bindings) { try Message($0, store: versionURL.lastPathComponent) }

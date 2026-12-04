@@ -193,6 +193,10 @@ let (mailboxes, unread) = try await store.withSnapshot { snapshot in
 print(mailboxes.count, unread.indexedMessageCount.map(String.init) ?? "unavailable", unread.records.count)
 ```
 
+To keep a search within some mailboxes, such as the mailboxes of the accounts that a person chose,
+set `homeMailboxIDs`. A message matches when its home mailbox is in the set,
+and an empty set matches no messages.
+
 ### Limits and cancellation
 
 The database opens read-only and requires WAL journal mode.
