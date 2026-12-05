@@ -20,11 +20,14 @@ extension Message {
         /// The mailboxes whose messages the search can return, or `nil` for all mailboxes.
         ///
         /// A message matches when its home mailbox is in the set.
-        /// Unlike ``mailboxID``, the set doesn't match label membership:
-        /// a label belongs to the same account as the message's home mailbox,
-        /// so the home mailbox is enough to keep a search within a set of accounts.
+        /// Unlike ``mailboxID``, the set does not match label membership.
+        /// The filter is meant to keep a search within whole accounts,
+        /// so the set usually holds every mailbox of each chosen account.
+        /// A message whose home mailbox is outside the set does not match,
+        /// even if a mailbox in the set applies it as a label.
         /// An empty set matches no messages.
-        /// Identifiers that aren't in the index match nothing and aren't an error.
+        /// Identifiers that are not in the index match nothing and are not an error.
+        /// An identifier from another store throws ``MailError/storeChanged``.
         public var homeMailboxIDs: Set<Mailbox.ID>?
         /// The earliest received date to include.
         public var startDate: Date?
