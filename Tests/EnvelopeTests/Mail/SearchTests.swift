@@ -225,6 +225,27 @@ extension MailTests {
             #expect(result.indexedMessageCount == 2)
         }
 
+        @Test("A home mailbox filter pages with a cursor")
+        func homeMailboxFilterPagesWithCursor() throws {
+            // Messages 4, 5, and 6 share message 3's received date; message 5 is at home in mailbox 2.
+            try store.execute(
+                """
+                INSERT INTO messages VALUES (4,1,1,1,300,0,'four@example.com'),
+                (5,2,1,1,300,0,'five@example.com'), (6,1,1,1,300,0,'six@example.com')
+                """
+            )
+            let database = try Database(root: store.root)
+            var request = Message.FetchRequest(homeMailboxIDs: [.v10(1)], limit: 2)
+            var pages: [[Int64]] = []
+            repeat {
+                let page = try database.search(request)
+                pages.append(page.records.map(\.id.rowID))
+                #expect(page.indexedMessageCount == 4)
+                request.cursor = page.nextCursor
+            } while request.cursor != nil
+            #expect(pages == [[6, 4], [3, 1]])
+        }
+
         @Test("A home mailbox from another store is rejected")
         func homeMailboxFromAnotherStoreIsRejected() throws {
             let database = try Database(root: store.root)
