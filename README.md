@@ -105,7 +105,13 @@ A search term with non-ASCII characters uses a slower comparison.
 Dates use the Unix epoch, with an inclusive start and exclusive end.
 Results sort by received date and row identifier, newest first.
 The default limit is 30; the maximum is 100.
-Mailbox filters include label membership when the store has a labels table.
+The `mailboxID` filter includes label membership when the store has a labels table.
+
+To keep a search within whole accounts, such as the accounts that a person chose,
+set `homeMailboxIDs` to the mailboxes of those accounts.
+A message matches when its home mailbox is in the set;
+unlike `mailboxID`, the set does not match labels.
+An empty set matches no messages.
 
 A cursor names the last message of a page,
 so mail that arrives between requests does not shift later pages.
@@ -116,7 +122,9 @@ After Mail moves to a new store, they fail with `MailError.storeChanged`.
 
 `SearchResult` contains the matching records, the next cursor, the request,
 and an optional `indexedMessageCount` for the selected mailbox scope
-(or all mailboxes if no mailbox is selected) before other filters and pagination.
+before other filters and pagination.
+The scope applies both `mailboxID` and `homeMailboxIDs`,
+or covers all mailboxes if the request sets neither.
 Like the page query,
 the count excludes messages whose home mailbox row is missing.
 The count is `nil` if counting exceeds the statement or snapshot time limit;

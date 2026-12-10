@@ -44,6 +44,9 @@ public struct Message: Sendable, Hashable, Identifiable {
         public var description: String {
             "\(store):\(mailboxID):\(rowID)"
         }
+
+        /// The identifier of the message's home mailbox in the same store.
+        public var homeMailboxID: Mailbox.ID { Mailbox.ID(store: store, rowID: mailboxID) }
     }
 
     /// The identifier of the message, which includes its store and home mailbox.

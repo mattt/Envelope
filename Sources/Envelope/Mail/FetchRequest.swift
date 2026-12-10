@@ -17,6 +17,18 @@ extension Message {
         public var subject: String?
         /// The identifier of a mailbox that holds the message or applies it as a label.
         public var mailboxID: Mailbox.ID?
+        /// The mailboxes whose messages the search can return, or `nil` for all mailboxes.
+        ///
+        /// A message matches when its home mailbox is in the set.
+        /// Unlike ``mailboxID``, the set does not match label membership.
+        /// The filter is meant to keep a search within whole accounts,
+        /// so the set usually holds every mailbox of each chosen account.
+        /// A message whose home mailbox is outside the set does not match,
+        /// even if a mailbox in the set applies it as a label.
+        /// An empty set matches no messages.
+        /// Identifiers that are not in the index match nothing and are not an error.
+        /// An identifier from another store throws ``MailError/storeChanged``.
+        public var homeMailboxIDs: Set<Mailbox.ID>?
         /// The earliest received date to include.
         public var startDate: Date?
         /// The received date at which the range ends.
@@ -39,6 +51,7 @@ extension Message {
         ///   - sender: A substring of the sender address to match without regard to case.
         ///   - subject: A substring of the subject to match without regard to case.
         ///   - mailboxID: The identifier of a mailbox that holds the message or applies it as a label.
+        ///   - homeMailboxIDs: The mailboxes whose messages the search can return, or `nil` for all mailboxes.
         ///   - startDate: The earliest received date to include.
         ///   - endDate: The received date at which the range ends.
         ///   - isRead: The read state to match, or `nil` to match both states.
@@ -48,6 +61,7 @@ extension Message {
             sender: String? = nil,
             subject: String? = nil,
             mailboxID: Mailbox.ID? = nil,
+            homeMailboxIDs: Set<Mailbox.ID>? = nil,
             startDate: Date? = nil,
             endDate: Date? = nil,
             isRead: Bool? = nil,
@@ -57,6 +71,7 @@ extension Message {
             self.sender = sender
             self.subject = subject
             self.mailboxID = mailboxID
+            self.homeMailboxIDs = homeMailboxIDs
             self.startDate = startDate
             self.endDate = endDate
             self.isRead = isRead
@@ -122,6 +137,16 @@ extension Message {
                 } else {
                     conditions.append("m.mailbox = ?")
                     bindings.append(.integer(mailboxID.rowID))
+                }
+            }
+            if let homeMailboxIDs {
+                if homeMailboxIDs.isEmpty {
+                    conditions.append("0")
+                } else {
+                    let rowIDs = homeMailboxIDs.map(\.rowID).sorted()
+                    let placeholders = Array(repeating: "?", count: rowIDs.count).joined(separator: ", ")
+                    conditions.append("m.mailbox IN (\(placeholders))")
+                    bindings += rowIDs.map { .integer($0) }
                 }
             }
             if let startDate {

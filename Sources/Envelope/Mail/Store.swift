@@ -99,8 +99,12 @@ public actor Store {
         ///
         /// Set ``Message/FetchRequest/cursor`` to this value to request the next page.
         public let nextCursor: Message.FetchRequest.Cursor?
-        /// The number of indexed messages in the requested mailbox, or in the store,
+        /// The number of indexed messages in the requested mailbox scope,
         /// before the other filters and pagination apply.
+        ///
+        /// The scope applies both ``Message/FetchRequest/mailboxID``
+        /// and ``Message/FetchRequest/homeMailboxIDs``.
+        /// Without either filter, the scope is the whole store.
         ///
         /// The count describes the local index only.
         /// The count excludes messages whose home mailbox row is missing.

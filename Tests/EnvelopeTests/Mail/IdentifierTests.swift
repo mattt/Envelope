@@ -16,6 +16,13 @@ struct IdentifierTests {
         }
     }
 
+    @Test("A message identifier names its home mailbox")
+    func messageIdentifierHomeMailbox() throws {
+        let id = try #require(Message.Identifier("V10:3:5"))
+        #expect(id.homeMailboxID == Mailbox.ID("V10:3"))
+        #expect(id.homeMailboxID.description == "V10:3")
+    }
+
     @Test("Identifiers and cursors encode as their string forms")
     func identifiersEncodeAsStrings() throws {
         struct Payload: Codable, Equatable {
