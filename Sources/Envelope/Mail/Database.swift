@@ -35,6 +35,10 @@ final class Database {
     ///
     /// Unlike a time, the number does not depend on other work of the computer.
     private(set) var stepCount = 0
+    /// The optional tables and columns that the index records.
+    ///
+    /// Loading replaces this empty schema once the connection opens.
+    var schema = Schema(columns: [:])
 
     /// Finds the newest store and its index without opening a connection.
     ///
@@ -155,9 +159,40 @@ final class Database {
             } catch MailError.queryFailed {
                 throw MailError.unsupportedSchema
             }
+            schema = try Self.loadSchema(using: self)
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// Loads the columns of the tables that optional reads probe.
+    ///
+    /// A table that the index does not have loads as no columns,
+    /// so a schema check against it is false instead of an error.
+    private static func loadSchema(using database: Database) throws -> Schema {
+        var columns: [String: Set<String>] = [:]
+        for table in ["messages", "message_global_data", "generated_summaries"] {
+            // The table names are constants, so the statement names one directly.
+            columns[table] = Set(try database.query("PRAGMA table_info(\(table))") { $0.text(1) }.compactMap { $0 })
+        }
+        return Schema(columns: columns)
+    }
+
+    /// The optional tables and columns that one index records.
+    struct Schema: Sendable {
+        let columns: [String: Set<String>]
+
+        /// Returns whether the index has a table. Tables outside the probed
+        /// set are not recorded, so they read as absent.
+        func hasTable(_ table: String) -> Bool {
+            guard let columns = columns[table] else { return false }
+            return !columns.isEmpty
+        }
+
+        /// Returns whether the index has a column in a table.
+        func hasColumn(_ table: String, _ column: String) -> Bool {
+            columns[table]?.contains(column) ?? false
         }
     }
 
@@ -212,14 +247,14 @@ final class Database {
                 let counts: [Int64]
                 if let mailboxID = request.mailboxID, try hasLabels {
                     counts = try queryLabeled(
-                        combined: scope.statement(matchesLabels: true, countOnly: true),
+                        combined: try scope.statement(matchesLabels: true, countOnly: true, schema: schema),
                         separate: Message.FetchRequest.labeledCountStatement(
                             mailboxID: mailboxID,
                             homeMailboxIDs: request.homeMailboxIDs
                         )
                     ) { $0.integer(0) ?? 0 }
                 } else {
-                    let (sql, bindings) = scope.statement(matchesLabels: false, countOnly: true)
+                    let (sql, bindings) = try scope.statement(matchesLabels: false, countOnly: true, schema: schema)
                     counts = try query(sql, bindings) { $0.integer(0) ?? 0 }
                 }
                 count = Int(counts.first ?? 0)
@@ -277,7 +312,11 @@ final class Database {
         }
         let hasAddressNames = try columns(of: "addresses").contains("comment")
         let matchesLabels = try hasLabels
-        let combined = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames)
+        let combined = try request.statement(
+            matchesLabels: matchesLabels,
+            hasAddressNames: hasAddressNames,
+            schema: schema
+        )
         // A message without a received date has no place in the order, and would make its whole page fail.
         // SQLite sorts such messages last, so leaving them out here does not end a page early,
         // and a condition in the statement would cost a step for each message that a search tests.
@@ -287,11 +326,20 @@ final class Database {
         }
         var records: [Message]
         if let mailboxID = request.mailboxID, matchesLabels {
-            let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: hasAddressNames)
+            let separate = try request.separatePageStatement(
+                mailboxID: mailboxID,
+                hasAddressNames: hasAddressNames,
+                schema: schema
+            )
             records = try queryLabeled(combined: combined, separate: separate, transform: transform).compactMap { $0 }
         } else if request.homeMailboxIDs != nil {
             // The messages of a small or old account are far from the newest ones.
-            let indexed = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames, usesHomeIndex: true)
+            let indexed = try request.statement(
+                matchesLabels: matchesLabels,
+                hasAddressNames: hasAddressNames,
+                usesHomeIndex: true,
+                schema: schema
+            )
             records = try queryLabeled(combined: combined, separate: indexed, separateStepLimit: nil, transform: transform)
                 .compactMap { $0 }
         } else {
@@ -550,6 +598,12 @@ extension Database {
 
         func double(_ column: Int32) -> Double? {
             isNull(column) ? nil : sqlite3_column_double(statement, column)
+        }
+
+        /// Returns the column as bytes, whether the value is stored as a blob or as text.
+        func blob(_ column: Int32) -> Data? {
+            guard !isNull(column), let pointer = sqlite3_column_blob(statement, column) else { return nil }
+            return Data(bytes: pointer, count: Int(sqlite3_column_bytes(statement, column)))
         }
 
         private func isNull(_ column: Int32) -> Bool {

@@ -85,6 +85,32 @@ final class MailStore {
         sqlite3_wal_checkpoint_v2(writer, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
     }
 
+    /// Adds the optional index columns and tables that newer stores record.
+    ///
+    /// Existing rows keep `NULL` in the new columns.
+    /// Tests set the values that each one reads.
+    func addExtendedColumns() throws {
+        try execute(
+            """
+            ALTER TABLE messages ADD COLUMN flagged INTEGER;
+            ALTER TABLE messages ADD COLUMN flag_color INTEGER;
+            ALTER TABLE messages ADD COLUMN flags INTEGER;
+            ALTER TABLE messages ADD COLUMN is_urgent INTEGER;
+            ALTER TABLE messages ADD COLUMN deleted INTEGER;
+            ALTER TABLE messages ADD COLUMN conversation_id INTEGER;
+            ALTER TABLE messages ADD COLUMN unsubscribe_type INTEGER;
+            ALTER TABLE messages ADD COLUMN global_message_id INTEGER;
+            CREATE TABLE message_global_data (
+                ROWID INTEGER PRIMARY KEY, message_id_header TEXT, model_category INTEGER,
+                model_subcategory INTEGER, category_is_temporary INTEGER,
+                category_model_version INTEGER, model_high_impact INTEGER,
+                generated_summary INTEGER, follow_up_start_date REAL, follow_up_end_date REAL
+            );
+            CREATE TABLE generated_summaries (ROWID INTEGER PRIMARY KEY, summary BLOB);
+            """
+        )
+    }
+
     /// Returns the contents of an `.emlx` file for a MIME message, with a trailing property list.
     func emlx(_ mime: String) -> Data {
         let payload = Data(mime.utf8)
