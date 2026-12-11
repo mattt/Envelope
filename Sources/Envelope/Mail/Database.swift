@@ -368,6 +368,91 @@ final class Database {
         return record
     }
 
+    /// Returns the current values of the message with a row identifier.
+    /// - Parameter rowID: The row identifier of the message, in any mailbox.
+    /// - Returns: The message.
+    /// - Throws: ``MailError/messageNotFound`` if no message has the row identifier,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func record(forRowID rowID: Int64) throws -> Message {
+        guard let record = try fetch(.init(rowID: rowID)).first else {
+            throw MailError.messageNotFound
+        }
+        return record
+    }
+
+    /// Returns the messages that the index records for a Message-ID header.
+    ///
+    /// The header matches with or without angle brackets.
+    /// - Parameter messageID: The RFC 5322 Message-ID to match.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: ``MailError/unsupportedSchema`` if the index does not record the header column,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forMessageID messageID: String) throws -> [Message] {
+        var request = Message.FetchRequest()
+        request.messageIDHeader = messageID
+        return try fetch(request)
+    }
+
+    /// Returns the messages that the index records for a global message identifier.
+    /// - Parameter globalMessageID: The value of the index's `global_message_id` column.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: ``MailError/unsupportedSchema`` if the index does not record `global_message_id`,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forGlobalMessageID globalMessageID: Int64) throws -> [Message] {
+        var request = Message.FetchRequest()
+        request.globalMessageID = globalMessageID
+        return try fetch(request)
+    }
+
+    /// Returns the messages of one conversation.
+    /// - Parameters:
+    ///   - conversationID: The value of the index's `conversation_id` column.
+    ///   - limit: The maximum number of messages to return, from 1 through ``Message/FetchRequest/maximumLimit``.
+    /// - Returns: The messages of the conversation, newest first.
+    /// - Throws: ``Message/FetchRequest/ValidationError/limitOutOfRange`` if `limit` is out of range,
+    ///   ``MailError/unsupportedSchema`` if the index does not record `conversation_id`,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(
+        forConversationID conversationID: Int64,
+        limit: Int = Message.FetchRequest.defaultLimit
+    ) throws -> [Message] {
+        try fetch(.init(conversationID: conversationID, limit: limit))
+    }
+
+    /// Returns the indexed message counts of every mailbox in the index.
+    ///
+    /// The counts describe the local index only.
+    /// A mailbox without indexed messages counts zero.
+    /// - Returns: The counts of each mailbox, by mailbox identifier.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func mailboxCounts() throws -> [Mailbox.ID: Mailbox.Counts] {
+        let hasDeleted = schema.hasColumn("messages", "deleted")
+        let unread =
+            hasDeleted
+            ? "SUM(CASE WHEN m.ROWID IS NOT NULL AND COALESCE(m.read, 0) = 0 AND COALESCE(m.deleted, 0) = 0 THEN 1 ELSE 0 END)"
+            : "SUM(CASE WHEN m.ROWID IS NOT NULL AND m.read = 0 THEN 1 ELSE 0 END)"
+        let deleted =
+            hasDeleted
+            ? "SUM(CASE WHEN m.ROWID IS NOT NULL AND COALESCE(m.deleted, 0) = 1 THEN 1 ELSE 0 END)" : "NULL"
+        let rows = try query(
+            """
+            SELECT b.ROWID, COUNT(m.ROWID), \(unread), \(deleted)
+            FROM mailboxes b LEFT JOIN messages m ON m.mailbox = b.ROWID
+            GROUP BY b.ROWID ORDER BY b.ROWID
+            """
+        ) { rows in
+            (
+                Mailbox.ID(store: versionURL.lastPathComponent, rowID: rows.integer(0) ?? 0),
+                Mailbox.Counts(
+                    total: Int(rows.integer(1) ?? 0),
+                    unread: Int(rows.integer(2) ?? 0),
+                    deleted: rows.integer(3).map(Int.init)
+                )
+            )
+        }
+        return Dictionary(rows, uniquingKeysWith: { first, _ in first })
+    }
+
     /// A Boolean value that indicates whether the store has a `labels` table.
     ///
     /// Stores with that table record label membership of a message there.

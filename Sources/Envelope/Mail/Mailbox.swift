@@ -56,6 +56,20 @@ public struct Mailbox: Sendable, Hashable, Identifiable {
         url.map { URL(string: $0)?.lastPathComponent ?? $0 }
     }
 
+    /// The indexed message counts of a mailbox.
+    public struct Counts: Sendable, Hashable {
+        /// The number of indexed messages whose home mailbox is the mailbox.
+        public let total: Int
+        /// The number of those messages that the index marks as unread.
+        ///
+        /// Deleted messages do not count as unread.
+        public let unread: Int
+        /// The number of those messages that the index marks as deleted.
+        ///
+        /// The count is `nil` when the index does not record the `deleted` column.
+        public let deleted: Int?
+    }
+
     /// Reads the current row of a `mailboxes` query.
     init(_ row: Database.Row, version: URL, accounts: Account.Map) throws {
         guard let rowID = row.integer(0) else {

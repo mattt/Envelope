@@ -186,6 +186,77 @@ extension MailTests {
             )
             #expect(try database.fetch(.init(isFlagged: true)).map(\.id.rowID) == [4])
             #expect(try database.fetch(.init(conversationID: 9)).map(\.id.rowID) == [4])
+            #expect(try database.record(forRowID: 4).conversationID == 9)
+        }
+
+        @Test("Lookups find messages by row, Message-ID, global identifier, and conversation")
+        func lookups() throws {
+            try addExtendedValues()
+            let database = try Database(root: store.root)
+            #expect(try database.record(forRowID: 2).id.rowID == 2)
+            #expect(throws: MailError.messageNotFound) { try database.record(forRowID: 999) }
+            #expect(try database.records(forMessageID: "three@example.com").map(\.id.rowID) == [3])
+            #expect(try database.records(forMessageID: "<three@example.com>").map(\.id.rowID) == [3])
+            #expect(try database.records(forMessageID: "nobody@example.com").isEmpty)
+            #expect(try database.records(forGlobalMessageID: 10).map(\.id.rowID) == [3])
+            #expect(try database.records(forGlobalMessageID: 999).isEmpty)
+            #expect(try database.records(forConversationID: 42).map(\.id.rowID) == [2, 1])
+            #expect(try database.records(forConversationID: 42, limit: 1).map(\.id.rowID) == [2])
+            #expect(try database.records(forConversationID: 0).isEmpty)
+            #expect(try database.records(forConversationID: 999).isEmpty)
+
+            // A second message can record the same Message-ID header, stored without angle brackets.
+            try store.execute(
+                """
+                INSERT INTO message_global_data VALUES (12, 'three@example.com', 1, 1, 0, 7, 0, NULL, NULL, NULL);
+                UPDATE messages SET global_message_id = 12 WHERE ROWID = 2;
+                """
+            )
+            #expect(try database.records(forMessageID: "<three@example.com>").map(\.id.rowID) == [3, 2])
+            #expect(try database.records(forMessageID: "three@example.com").map(\.id.rowID) == [3, 2])
+        }
+
+        @Test("Lookups throw unsupportedSchema when their optional column is absent")
+        func missingColumnLookupsThrow() throws {
+            let database = try Database(root: store.root)
+            #expect(try database.record(forRowID: 1).id.rowID == 1)
+            #expect(throws: MailError.unsupportedSchema) { try database.records(forMessageID: "one@example.com") }
+            #expect(throws: MailError.unsupportedSchema) { try database.records(forGlobalMessageID: 10) }
+            #expect(throws: MailError.unsupportedSchema) { try database.records(forConversationID: 42) }
+        }
+
+        @Test("Mailbox counts report unread and deleted per mailbox")
+        func mailboxCounts() throws {
+            try addExtendedValues()
+            try store.execute("INSERT INTO mailboxes VALUES (3, 'imap://account/Empty')")
+            let database = try Database(root: store.root)
+            let counts = try database.mailboxCounts()
+            #expect(counts[.v10(1)] == Mailbox.Counts(total: 2, unread: 2, deleted: 0))
+            #expect(counts[.v10(2)] == Mailbox.Counts(total: 1, unread: 0, deleted: 1))
+            #expect(counts[.v10(3)] == Mailbox.Counts(total: 0, unread: 0, deleted: 0))
+        }
+
+        @Test("Mailbox counts report no deleted count without the deleted column")
+        func mailboxCountsWithoutDeletedColumn() throws {
+            let database = try Database(root: store.root)
+            let counts = try database.mailboxCounts()
+            #expect(counts[.v10(1)] == Mailbox.Counts(total: 2, unread: 2, deleted: nil))
+            #expect(counts[.v10(2)] == Mailbox.Counts(total: 1, unread: 0, deleted: nil))
+        }
+
+        @Test("Store lookups and counts run through the store and a snapshot")
+        func storeLevelLookups() async throws {
+            try addExtendedValues()
+            let mailStore = Store(root: store.root)
+            #expect(try await mailStore.record(forRowID: 3).messageIDHeader == "<three@example.com>")
+            #expect(try await mailStore.records(forMessageID: "one@example.com").map(\.id.rowID) == [1])
+            #expect(try await mailStore.records(forGlobalMessageID: 10).map(\.id.rowID) == [3])
+            #expect(try await mailStore.records(forConversationID: 42).map(\.id.rowID) == [2, 1])
+            #expect(try await mailStore.mailboxCounts()[.v10(2)] == Mailbox.Counts(total: 1, unread: 0, deleted: 1))
+            let snapshotCounts = try await mailStore.withSnapshot { try $0.mailboxCounts() }
+            #expect(snapshotCounts[.v10(1)]?.total == 2)
+            let thread = try await mailStore.withSnapshot { try $0.records(forConversationID: 42) }
+            #expect(thread.map(\.id.rowID) == [2, 1])
         }
     }
 }

@@ -125,6 +125,13 @@ the model category fields, the follow-up dates, and the raw `generatedSummary` b
 A column that a store does not record reads as `nil` on the record;
 a filter that requires a missing column throws `MailError.unsupportedSchema`.
 
+The store also looks messages up by row identifier (`record(forRowID:)`),
+by Message-ID header (`records(forMessageID:)`),
+by global message identifier (`records(forGlobalMessageID:)`),
+and by conversation (`records(forConversationID:)`),
+throwing `MailError.unsupportedSchema` if the required optional column is absent.
+`mailboxCounts()` reports each mailbox's indexed `total`, `unread`, and optional `deleted` counts.
+
 A cursor names the last message of a page,
 so mail that arrives between requests does not shift later pages.
 Mailbox identifiers, message identifiers, and cursors include the store.
