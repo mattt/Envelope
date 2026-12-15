@@ -13,6 +13,14 @@ extension Message {
 
         /// A substring of the sender address to match without regard to case.
         public var sender: String?
+        /// A substring of a To or Cc recipient's address or display name
+        /// to match without regard to case.
+        ///
+        /// The filter does not match Bcc recipients.
+        /// A message with several matching recipients appears once.
+        /// The filter matches display names only when the index stores them.
+        /// A store without a recipient table throws ``MailError/unsupportedSchema``.
+        public var recipient: String?
         /// A substring of the subject to match without regard to case.
         public var subject: String?
         /// The identifier of a mailbox that holds the message or applies it as a label.
@@ -49,6 +57,8 @@ extension Message {
         /// Creates a search request.
         /// - Parameters:
         ///   - sender: A substring of the sender address to match without regard to case.
+        ///   - recipient: A substring of a To or Cc recipient's address or display name
+        ///     to match without regard to case.
         ///   - subject: A substring of the subject to match without regard to case.
         ///   - mailboxID: The identifier of a mailbox that holds the message or applies it as a label.
         ///   - homeMailboxIDs: The mailboxes whose messages the search can return, or `nil` for all mailboxes.
@@ -59,6 +69,7 @@ extension Message {
         ///   - cursor: The position after which results start, or `nil` for the first page.
         public init(
             sender: String? = nil,
+            recipient: String? = nil,
             subject: String? = nil,
             mailboxID: Mailbox.ID? = nil,
             homeMailboxIDs: Set<Mailbox.ID>? = nil,
@@ -69,6 +80,7 @@ extension Message {
             cursor: Cursor? = nil
         ) {
             self.sender = sender
+            self.recipient = recipient
             self.subject = subject
             self.mailboxID = mailboxID
             self.homeMailboxIDs = homeMailboxIDs
@@ -107,11 +119,18 @@ extension Message {
             return "\(containsFunction)(\(column), ?)"
         }
 
+        /// The values of the index's `recipients.type` column that the recipient filter matches.
+        ///
+        /// Mail stores To recipients as 0 and Cc recipients as 1.
+        /// The filter matches no other value, so it would leave out Bcc recipients if the index recorded them.
+        static let matchedRecipientTypes: [Int64] = [0, 1]
+
         /// Returns the SQL for the request and its bound values, in placeholder order.
         /// - Parameters:
         ///   - matchesLabels: Whether the mailbox filter also matches label membership.
+        ///   - hasAddressNames: Whether the `addresses` table has a `comment` column with display names.
         ///   - countOnly: Whether the statement counts the matches without pagination.
-        func statement(matchesLabels: Bool, countOnly: Bool = false) -> (
+        func statement(matchesLabels: Bool, hasAddressNames: Bool = false, countOnly: Bool = false) -> (
             sql: String, bindings: [Database.Binding]
         ) {
             var conditions: [String] = []
@@ -120,6 +139,23 @@ extension Message {
             if let sender {
                 conditions.append(Self.contains("a.address", sender))
                 bindings.append(.text(sender))
+            }
+            if let recipient {
+                // EXISTS matches each message once, however many of its recipients match.
+                var matches = [Self.contains("ra.address", recipient)]
+                bindings.append(.text(recipient))
+                if hasAddressNames {
+                    matches.append(Self.contains("ra.comment", recipient))
+                    bindings.append(.text(recipient))
+                }
+                let types = Self.matchedRecipientTypes.map(String.init).joined(separator: ", ")
+                conditions.append(
+                    """
+                    EXISTS (SELECT 1 FROM recipients r JOIN addresses ra ON ra.ROWID = r.address \
+                    WHERE r.message = m.ROWID AND r.type IN (\(types)) \
+                    AND (\(matches.joined(separator: " OR "))))
+                    """
+                )
             }
             if let subject {
                 conditions.append(Self.contains("s.subject", subject))
@@ -179,7 +215,9 @@ extension Message {
                 conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
             let columns =
                 countOnly
-                ? "COUNT(*)" : "m.ROWID, m.mailbox, b.url, s.subject, a.address, m.date_received, m.read, m.message_id"
+                ? "COUNT(*)"
+                : "m.ROWID, m.mailbox, b.url, s.subject, a.address, m.date_received, m.read, m.message_id, "
+                    + (hasAddressNames ? "a.comment" : "NULL")
             let pagination = countOnly ? "" : "ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
             // Both pages and counts exclude messages whose home mailbox is missing.
             var joins = ["JOIN mailboxes b ON b.ROWID = m.mailbox"]

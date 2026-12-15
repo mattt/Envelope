@@ -253,7 +253,15 @@ final class Database {
         {
             throw MailError.storeChanged
         }
-        let (sql, bindings) = request.statement(matchesLabels: try hasLabels)
+        if request.recipient != nil {
+            // A missing table would otherwise look like a search without matches.
+            let recipientColumns = try columns(of: "recipients")
+            guard recipientColumns.isSuperset(of: ["message", "type", "address"]) else {
+                throw MailError.unsupportedSchema
+            }
+        }
+        let hasAddressNames = try columns(of: "addresses").contains("comment")
+        let (sql, bindings) = request.statement(matchesLabels: try hasLabels, hasAddressNames: hasAddressNames)
         var records = try query(sql, bindings) { try Message($0, store: versionURL.lastPathComponent) }
         let hasMore = records.count > request.limit
         if hasMore { records.removeLast(records.count - request.limit) }
@@ -291,6 +299,11 @@ final class Database {
             try query("SELECT message_id, mailbox_id FROM labels LIMIT 0") { _ in }
             return true
         }
+    }
+
+    /// Returns the names of a table's columns, or an empty set if the table does not exist.
+    private func columns(of table: String) throws -> Set<String> {
+        Set(try query("SELECT name FROM pragma_table_info(?)", [.text(table)]) { $0.text(0) }.compactMap { $0 })
     }
 
     /// Runs statements in one read transaction, so that they read the same snapshot.
