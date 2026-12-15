@@ -121,7 +121,8 @@ extension Message {
 
         /// The values of the index's `recipients.type` column that the recipient filter matches.
         ///
-        /// Mail stores To recipients as 0, Cc recipients as 1, and Bcc recipients as 2.
+        /// Mail stores To recipients as 0 and Cc recipients as 1.
+        /// The filter matches no other value, so it would leave out Bcc recipients if the index recorded them.
         static let matchedRecipientTypes: [Int64] = [0, 1]
 
         /// Returns the SQL for the request and its bound values, in placeholder order.
