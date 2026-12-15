@@ -57,6 +57,11 @@ public struct Message: Sendable, Hashable, Identifiable {
     public let subject: String?
     /// The sender address in the index, if any.
     public let sender: String?
+    /// The sender's display name in the index, if any.
+    ///
+    /// The value is `nil` when the index stores no name for the address,
+    /// stores an empty name, or has no column for names.
+    public let senderName: String?
     /// The date that Mail received the message.
     public let date: Date
     /// A Boolean value that indicates whether the index marks the message as read.
@@ -71,7 +76,7 @@ public struct Message: Sendable, Hashable, Identifiable {
     /// Cursors keep this value, so that they compare with the column exactly.
     let receivedTimestamp: Double
 
-    /// Reads the current row of a statement from ``FetchRequest/statement(matchesLabels:countOnly:)``.
+    /// Reads the current row of a statement from ``FetchRequest/statement(matchesLabels:hasAddressNames:countOnly:)``.
     init(_ row: Database.Row, store: String) throws {
         guard let rowID = row.integer(0), let mailboxID = row.integer(1),
             let date = row.double(5), date.isFinite
@@ -87,5 +92,6 @@ public struct Message: Sendable, Hashable, Identifiable {
         receivedTimestamp = date
         isRead = row.integer(6) == 1
         messageID = row.text(7)
+        senderName = row.text(8).flatMap { $0.isEmpty ? nil : $0 }
     }
 }

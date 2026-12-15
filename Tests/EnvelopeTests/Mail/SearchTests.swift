@@ -62,7 +62,7 @@ extension MailTests {
             #expect(request.limit == 30)
             #expect(Message.FetchRequest.maximumLimit == 100)
             #expect(request.cursor == nil)
-            #expect(request.sender == nil && request.subject == nil && request.mailboxID == nil)
+            #expect(request.sender == nil && request.recipient == nil && request.subject == nil && request.mailboxID == nil)
             #expect(request.startDate == nil && request.endDate == nil && request.isRead == nil)
         }
 
