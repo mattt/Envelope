@@ -204,9 +204,17 @@ final class Database {
             // without other search filters or pagination.
             let count: Int?
             do {
-                let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
-                let matchesLabels = try request.mailboxID != nil && hasLabels
-                let (sql, bindings) = scope.statement(matchesLabels: matchesLabels, countOnly: true)
+                let sql: String
+                let bindings: [Binding]
+                if let mailboxID = request.mailboxID, try hasLabels {
+                    (sql, bindings) = Message.FetchRequest.labeledCountStatement(
+                        mailboxID: mailboxID,
+                        homeMailboxIDs: request.homeMailboxIDs
+                    )
+                } else {
+                    let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
+                    (sql, bindings) = scope.statement(matchesLabels: false, countOnly: true)
+                }
                 count = Int(try query(sql, bindings) { $0.integer(0) ?? 0 }.first ?? 0)
             } catch MailError.queryTimedOut {
                 count = nil

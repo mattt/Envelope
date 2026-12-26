@@ -125,6 +125,46 @@ extension Message {
         /// The filter matches no other value, so it would leave out Bcc recipients if the index recorded them.
         static let matchedRecipientTypes: [Int64] = [0, 1]
 
+        /// Returns the SQL that counts the messages of a mailbox filter's scope, and its bound values.
+        ///
+        /// The statement counts home messages and label messages separately,
+        /// so that each count reads an index of the mailbox and not every message.
+        /// The second count leaves out home messages, so a message counts once.
+        /// - Parameter mailboxID: The mailbox that holds the messages or applies them as a label.
+        static func labeledCountStatement(mailboxID: Mailbox.ID, homeMailboxIDs: Set<Mailbox.ID>?) -> (
+            sql: String, bindings: [Database.Binding]
+        ) {
+            var scope = ""
+            var scopeBindings: [Database.Binding] = []
+            if let homeMailboxIDs {
+                let condition = homeCondition(homeMailboxIDs)
+                scope = " AND " + condition.sql
+                scopeBindings = condition.bindings
+            }
+            let mailbox = Database.Binding.integer(mailboxID.rowID)
+            // CROSS JOIN makes SQLite read the labels first, even without index statistics.
+            let sql = """
+                SELECT
+                (SELECT COUNT(*) FROM messages m
+                JOIN mailboxes b ON b.ROWID = m.mailbox
+                WHERE m.mailbox = ?\(scope))
+                +
+                (SELECT COUNT(*) FROM (SELECT DISTINCT message_id FROM labels WHERE mailbox_id = ?) l
+                CROSS JOIN messages m ON m.ROWID = l.message_id
+                JOIN mailboxes b ON b.ROWID = m.mailbox
+                WHERE m.mailbox <> ?\(scope))
+                """
+            return (sql, [mailbox] + scopeBindings + [mailbox, mailbox] + scopeBindings)
+        }
+
+        /// Returns a condition that finds messages at home in a set of mailboxes, and its bound values.
+        private static func homeCondition(_ homeMailboxIDs: Set<Mailbox.ID>) -> (sql: String, bindings: [Database.Binding]) {
+            guard !homeMailboxIDs.isEmpty else { return ("0", []) }
+            let rowIDs = homeMailboxIDs.map(\.rowID).sorted()
+            let placeholders = Array(repeating: "?", count: rowIDs.count).joined(separator: ", ")
+            return ("m.mailbox IN (\(placeholders))", rowIDs.map { .integer($0) })
+        }
+
         /// Returns the SQL for the request and its bound values, in placeholder order.
         /// - Parameters:
         ///   - matchesLabels: Whether the mailbox filter also matches label membership.
@@ -176,14 +216,9 @@ extension Message {
                 }
             }
             if let homeMailboxIDs {
-                if homeMailboxIDs.isEmpty {
-                    conditions.append("0")
-                } else {
-                    let rowIDs = homeMailboxIDs.map(\.rowID).sorted()
-                    let placeholders = Array(repeating: "?", count: rowIDs.count).joined(separator: ", ")
-                    conditions.append("m.mailbox IN (\(placeholders))")
-                    bindings += rowIDs.map { .integer($0) }
-                }
+                let condition = Self.homeCondition(homeMailboxIDs)
+                conditions.append(condition.sql)
+                bindings += condition.bindings
             }
             if let startDate {
                 conditions.append("m.date_received >= ?")
