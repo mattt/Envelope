@@ -5,6 +5,7 @@ extension Message {
     ///
     /// Filters combine with AND.
     /// Results are ordered by received date and row identifier, newest first.
+    /// They leave out messages for which the index has no received date.
     public struct FetchRequest: Sendable, Hashable {
         /// The number of results that a request returns when it does not set a limit.
         public static let defaultLimit = 30
@@ -347,6 +348,12 @@ extension Message {
                 conditions.append("(m.date_received < ? OR (m.date_received = ? AND m.ROWID < ?))")
                 bindings += [.double(cursor.receivedTimestamp), .double(cursor.receivedTimestamp), .integer(cursor.rowID)]
             }
+            if !countOnly, rowID == nil {
+                // A message without a received date has no place in the order,
+                // and one such message would make its whole page fail.
+                conditions.append("m.date_received IS NOT NULL")
+            }
+
             let whereClause =
                 conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
             return (whereClause, bindings)

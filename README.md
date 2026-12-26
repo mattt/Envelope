@@ -127,6 +127,7 @@ The scope applies both `mailboxID` and `homeMailboxIDs`,
 or covers all mailboxes if the request sets neither.
 Like the page query,
 the count excludes messages whose home mailbox row is missing.
+Unlike a page, the count includes messages for which the index has no received date.
 The count is `nil` if counting exceeds the statement or snapshot time limit;
 the search still returns the completed page and its next cursor.
 The records and any count come from one snapshot of the index.

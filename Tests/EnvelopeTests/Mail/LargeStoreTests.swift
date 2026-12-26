@@ -74,19 +74,25 @@ extension MailTests {
             return database.stepCount - before
         }
 
-        /// Checks that a search runs few more steps than the combined statements alone.
-        private func expectCombinedCost(_ request: Message.FetchRequest, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        /// Checks that a page, and optionally a count, runs few more steps than the combined statement alone.
+        private func expectCombinedCost(
+            _ request: Message.FetchRequest,
+            includingCount: Bool = false,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) throws {
             let database = try openDatabase()
             let page = request.statement(matchesLabels: true)
+            let combinedPage = try steps(of: database) { try database.query(page.sql, page.bindings) { _ in } }
+            let fetch = try steps(of: database) { _ = try database.fetch(request) }
+            // The difference covers the statements that read the schema and find the mailbox.
+            #expect(fetch < combinedPage + 500, sourceLocation: sourceLocation)
+
+            guard includingCount else { return }
             let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
             let count = scope.statement(matchesLabels: true, countOnly: true)
-            let combined = try steps(of: database) {
-                try database.query(page.sql, page.bindings) { _ in }
-                try database.query(count.sql, count.bindings) { _ in }
-            }
-            // The difference covers the statements that read the schema and find the mailbox.
+            let combinedCount = try steps(of: database) { try database.query(count.sql, count.bindings) { _ in } }
             let search = try steps(of: database) { _ = try database.search(request) }
-            #expect(search < combined + 1000, sourceLocation: sourceLocation)
+            #expect(search < fetch + combinedCount + 500, sourceLocation: sourceLocation)
         }
 
         @Test("Counts of a small mailbox do not read a large store")
@@ -202,7 +208,7 @@ extension MailTests {
             try addMessages(1 ... 30_000, mailbox: "1")
             try addMessages(30_001 ... 30_100, mailbox: "3")
             try store.execute("INSERT INTO labels SELECT ROWID, 4 FROM messages WHERE mailbox = 1;")
-            try expectCombinedCost(.init(mailboxID: .v10(4), homeMailboxIDs: [.v10(3)]))
+            try expectCombinedCost(.init(mailboxID: .v10(4), homeMailboxIDs: [.v10(3)]), includingCount: true)
         }
     }
 }

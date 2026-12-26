@@ -22,7 +22,7 @@ extension MailTests {
 
         /// Creates a store with random messages, labels, and recipients.
         ///
-        /// Messages share received dates, and some have no subject, sender, or home mailbox.
+        /// Messages share received dates, and some have no date, subject, sender, or home mailbox.
         /// Some labels repeat, name the home mailbox, or name a missing message.
         /// Half of the stores have Mail's indexes.
         private func randomStore(using generator: inout SeededGenerator) throws -> MailStore {
@@ -39,7 +39,7 @@ extension MailTests {
                 """
             let count = Int.random(in: 0 ... 120, using: &generator)
             for rowID in 1 ... max(count, 1) where count > 0 {
-                let date = Int.random(in: 1 ... 30, using: &generator)
+                let date = Int.random(in: 0 ..< 20, using: &generator) == 0 ? "NULL" : "\(Int.random(in: 1 ... 30, using: &generator))"
                 // Mailbox 9 is missing, and so are subject 3 and address 3.
                 let mailbox = [1, 1, 2, 3, 9].randomElement(using: &generator)!
                 let subject = Int.random(in: 1 ... 3, using: &generator)
