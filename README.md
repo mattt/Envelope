@@ -210,6 +210,9 @@ Each statement has a cooperative 100 ms deadline by default,
 and the statements of one snapshot share a 1 second deadline by default.
 An active read can still delay a WAL checkpoint.
 The deadlines cannot interrupt blocked filesystem I/O.
+A search that reaches the deadline throws `MailError.queryTimedOut`.
+A short date range makes such a search faster;
+a sender, recipient, or subject that matches few messages makes it slower.
 
 `Store.Configuration` sets the statement and snapshot deadlines and the connection limit.
 The default is one open connection per process,
