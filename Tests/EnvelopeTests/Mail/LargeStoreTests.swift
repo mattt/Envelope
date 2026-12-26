@@ -4,17 +4,14 @@ import Testing
 @testable import Envelope
 
 extension MailTests {
-    /// Searches of a store with 600,000 messages, within the default time limit.
+    /// Searches of large mailboxes, measured in SQLite's virtual machine steps.
+    ///
+    /// Steps, unlike times, do not depend on other work of the computer.
+    /// The default time limit of a statement allows about 5 million steps.
     @Suite
     struct LargeStoreTests {
         let store: MailStore
 
-        /// Replaces the messages of the synthetic store and adds the indexes that Mail has.
-        ///
-        /// Messages 1 through 200 are the oldest, and their home is mailbox 3.
-        /// The home of the other messages is mailbox 1 for odd rows and mailbox 2 for even rows.
-        /// Mailbox 4 labels mailbox 1's 200 oldest messages, and mailbox 5 labels all 299,900 of them.
-        /// Mailbox 6 is empty.
         init() throws {
             store = try MailStore()
             try store.execute(
@@ -25,11 +22,6 @@ extension MailTests {
                 INSERT INTO mailboxes VALUES
                     (3, 'imap://account/Old'), (4, 'imap://account/Old%20Label'),
                     (5, 'imap://account/Large%20Label'), (6, 'imap://account/Empty');
-                WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counter WHERE n < 600000)
-                INSERT INTO messages
-                    SELECT n, CASE WHEN n <= 200 THEN 3 WHEN n % 2 THEN 1 ELSE 2 END, 1, 1, n * 300, 0, 'id@example.com' FROM counter;
-                INSERT INTO labels SELECT ROWID, 5 FROM messages WHERE mailbox = 1;
-                INSERT INTO labels SELECT ROWID, 4 FROM messages WHERE mailbox = 1 AND ROWID <= 600;
                 CREATE INDEX messages_date_received_index ON messages(date_received);
                 CREATE INDEX messages_mailbox_date_received_index ON messages(mailbox, date_received);
                 CREATE INDEX labels_mailbox_id_index ON labels(mailbox_id);
@@ -37,54 +29,180 @@ extension MailTests {
             )
         }
 
-        @Test("Mailbox counts of a large store finish within the time limit")
-        func mailboxCountsFinish() throws {
-            let database = try Database(root: store.root)
-            // The date range keeps the page query fast, so only the count depends on the size of the store.
-            let recent = Date(timeIntervalSince1970: 599_900 * 300)
-            for (rowID, count) in [(3, 200), (4, 200), (6, 0), (1, 299_900)] as [(Int64, Int)] {
-                let result = try database.search(.init(mailboxID: .v10(rowID), startDate: recent))
-                #expect(result.indexedMessageCount == count, "Mailbox \(rowID)")
+        /// Adds messages with consecutive row identifiers, whose received dates equal them.
+        private func addMessages(_ rowIDs: ClosedRange<Int>, mailbox: String) throws {
+            try store.execute(
+                """
+                WITH RECURSIVE counter(n) AS (SELECT \(rowIDs.lowerBound) UNION ALL SELECT n + 1 FROM counter WHERE n < \(rowIDs.upperBound))
+                INSERT INTO messages (ROWID, mailbox, subject, sender, date_received, read, message_id)
+                    SELECT n, \(mailbox), 1, 1, n, 0, 'id@example.com' FROM counter;
+                """
+            )
+        }
+
+        /// Adds 200,000 messages.
+        ///
+        /// Messages 1 through 200 are the oldest, and their home is mailbox 3.
+        /// The home of the other messages is mailbox 1 for odd rows and mailbox 2 for even rows.
+        /// Mailbox 4 labels mailbox 1's 200 oldest messages, and mailbox 5 labels all 99,900 of them.
+        /// Mailbox 6 is empty.
+        private func addManyMessages() throws {
+            try addMessages(1 ... 200_000, mailbox: "CASE WHEN n <= 200 THEN 3 WHEN n % 2 THEN 1 ELSE 2 END")
+            try store.execute(
+                """
+                INSERT INTO labels SELECT ROWID, 5 FROM messages WHERE mailbox = 1;
+                INSERT INTO labels SELECT ROWID, 4 FROM messages WHERE mailbox = 1 AND ROWID <= 600;
+                """
+            )
+        }
+
+        /// Opens a connection whose time limit does not stop a statement in these tests.
+        private func openDatabase() throws -> Database {
+            try Database(
+                root: store.root,
+                configuration: .init(queryTimeLimit: .seconds(60), snapshotTimeLimit: .seconds(60))
+            )
+        }
+
+        /// The steps of a first attempt that reaches its limit, and of a small mailbox's statement after it.
+        private let smallMailboxSteps = Database.combinedStepLimit + 50_000
+
+        /// Returns the steps that a closure's statements run.
+        private func steps(of database: Database, _ body: () throws -> Void) rethrows -> Int {
+            let before = database.stepCount
+            try body()
+            return database.stepCount - before
+        }
+
+        /// Checks that a search runs few more steps than the combined statements alone.
+        private func expectCombinedCost(_ request: Message.FetchRequest, sourceLocation: SourceLocation = #_sourceLocation) throws {
+            let database = try openDatabase()
+            let page = request.statement(matchesLabels: true)
+            let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
+            let count = scope.statement(matchesLabels: true, countOnly: true)
+            let combined = try steps(of: database) {
+                try database.query(page.sql, page.bindings) { _ in }
+                try database.query(count.sql, count.bindings) { _ in }
             }
+            // The difference covers the statements that read the schema and find the mailbox.
+            let search = try steps(of: database) { _ = try database.search(request) }
+            #expect(search < combined + 1000, sourceLocation: sourceLocation)
+        }
+
+        @Test("Counts of a small mailbox do not read a large store")
+        func smallMailboxCounts() throws {
+            try addManyMessages()
+            let database = try openDatabase()
+            // The date range keeps the page query short, so only the count depends on the size of the store.
+            let recent = Date(timeIntervalSince1970: 199_900)
+            for (rowID, count) in [(3, 200), (4, 200), (6, 0)] as [(Int64, Int)] {
+                var indexed: Int?
+                let steps = try steps(of: database) {
+                    indexed = try database.search(.init(mailboxID: .v10(rowID), startDate: recent)).indexedMessageCount
+                }
+                #expect(indexed == count, "Mailbox \(rowID)")
+                #expect(steps < smallMailboxSteps, "Mailbox \(rowID)")
+            }
+            #expect(try database.search(.init(mailboxID: .v10(5), startDate: recent)).indexedMessageCount == 99_900)
             let scoped = Message.FetchRequest(mailboxID: .v10(4), homeMailboxIDs: [.v10(2)], startDate: recent)
             #expect(try database.search(scoped).indexedMessageCount == 0)
         }
 
-        @Test("A page of a small or old mailbox finishes without a date range", arguments: [3, 4] as [Int64])
-        func smallMailboxPagesFinish(rowID: Int64) throws {
-            let database = try Database(root: store.root)
+        @Test("A page of a small or old mailbox does not read a large store")
+        func smallMailboxPages() throws {
+            try addManyMessages()
+            let database = try openDatabase()
             // Mailbox 3 is the home of its messages, and mailbox 4 is a label of mailbox 1's messages.
-            let homeRowID: Int64 = rowID == 3 ? 3 : 1
-            let expected = rowID == 3 ? (1 ... 200).reversed() : (201 ... 600).filter { $0 % 2 == 1 }.reversed()
-            var request = Message.FetchRequest(mailboxID: .v10(rowID), limit: 100)
-            let first = try database.search(request)
-            #expect(first.records.map(\.id.rowID) == expected.prefix(100).map(Int64.init))
-            request.cursor = try #require(first.nextCursor)
-            let second = try database.search(request)
-            #expect(second.records.map(\.id.rowID) == expected.dropFirst(100).map(Int64.init))
-            #expect(second.nextCursor == nil)
+            for (rowID, expected) in [
+                (3, Array((1 ... 200).reversed())), (4, (201 ... 600).filter { $0 % 2 == 1 }.reversed()), (6, []),
+            ] as [(Int64, [Int64])] {
+                var request = Message.FetchRequest(mailboxID: .v10(rowID), limit: 100)
+                var pages: [Int64] = []
+                repeat {
+                    var page: [Message] = []
+                    let steps = try steps(of: database) { page = try database.fetch(request) }
+                    #expect(steps < smallMailboxSteps, "Mailbox \(rowID)")
+                    pages += page.map(\.id.rowID)
+                    request.cursor = page.count == 100 ? page.last.map(Message.FetchRequest.Cursor.init(after:)) : nil
+                } while request.cursor != nil
+                #expect(pages == expected, "Mailbox \(rowID)")
 
-            #expect(try database.fetch(.init(sender: "alice", mailboxID: .v10(rowID))).count == 30)
-            #expect(try database.fetch(.init(sender: "no match", mailboxID: .v10(rowID))).isEmpty)
-            #expect(try database.fetch(.init(mailboxID: .v10(rowID), isRead: true)).isEmpty)
-            #expect(try database.fetch(.init(mailboxID: .v10(rowID), homeMailboxIDs: [.v10(homeRowID)])).count == 30)
-            #expect(try database.fetch(.init(mailboxID: .v10(rowID), homeMailboxIDs: [.v10(2)])).isEmpty)
-        }
-
-        @Test("A page of an empty mailbox finishes without a date range")
-        func emptyMailboxPageFinishes() throws {
-            let database = try Database(root: store.root)
-            #expect(try database.fetch(.init(mailboxID: .v10(6))).isEmpty)
+                for filtered in [
+                    Message.FetchRequest(sender: "no match", mailboxID: .v10(rowID)),
+                    .init(mailboxID: .v10(rowID), isRead: true),
+                    .init(mailboxID: .v10(rowID), homeMailboxIDs: [.v10(2)]),
+                ] {
+                    var page: [Message] = []
+                    let steps = try steps(of: database) { page = try database.fetch(filtered) }
+                    #expect(page.isEmpty, "\(filtered)")
+                    #expect(steps < smallMailboxSteps, "\(filtered)")
+                }
+            }
         }
 
         @Test("A page of a mailbox with many labels does not read every label")
-        func largeLabelPageStopsEarly() throws {
-            // Reading each of the 299,900 labels and its message takes longer than this limit.
-            let database = try Database(root: store.root, configuration: .init(queryTimeLimit: .milliseconds(50)))
-            let expected = (0 ..< 30).map { Int64(599_999 - 2 * $0) }
-            let recent = Date(timeIntervalSince1970: 599_900 * 300)
-            #expect(try database.fetch(.init(mailboxID: .v10(5))).map(\.id.rowID) == expected)
-            #expect(try database.fetch(.init(mailboxID: .v10(5), startDate: recent)).map(\.id.rowID) == expected)
+        func largeLabelPage() throws {
+            try addManyMessages()
+            try expectCombinedCost(.init(mailboxID: .v10(5), startDate: Date(timeIntervalSince1970: 199_900)))
+            let database = try openDatabase()
+            var page: [Message] = []
+            let steps = try steps(of: database) { page = try database.fetch(.init(mailboxID: .v10(5))) }
+            #expect(page.map(\.id.rowID) == (0 ..< 30).map { 199_999 - 2 * $0 })
+            #expect(steps < 10_000)
+        }
+
+        @Test("A search that both limited statements leave unfinished still finishes")
+        func searchBeyondStepLimits() throws {
+            // The sender's only message is the oldest one of a mailbox that labels every message.
+            try addMessages(1 ... 400_000, mailbox: "1")
+            try store.execute(
+                """
+                INSERT INTO labels SELECT ROWID, 5 FROM messages;
+                UPDATE messages SET sender = 2 WHERE ROWID = 1;
+                """
+            )
+            let database = try openDatabase()
+            let request = Message.FetchRequest(sender: "bob", mailboxID: .v10(5))
+            var page: [Message] = []
+            let steps = try steps(of: database) { page = try database.fetch(request) }
+            #expect(page.map(\.id.rowID) == [1])
+            #expect(steps > Database.combinedStepLimit + Database.separateStepLimit)
+        }
+
+        @Test("Recent label matches do not make a page test every home message")
+        func recentLabelMatches() throws {
+            // Mailbox 1 has 60,000 old messages with eight recipients each; its labels are the newest messages, to Bob.
+            try addMessages(1 ... 60_000, mailbox: "1")
+            try addMessages(60_001 ... 60_031, mailbox: "2")
+            try store.execute(
+                """
+                INSERT INTO labels SELECT ROWID, 1 FROM messages WHERE mailbox = 2;
+                CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER, type INTEGER, address INTEGER);
+                WITH RECURSIVE counter(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM counter WHERE n < 479999)
+                INSERT INTO recipients (message, type, address) SELECT 1 + n / 8, 0, 1 FROM counter;
+                INSERT INTO recipients (message, type, address) SELECT ROWID, 0, 2 FROM messages WHERE mailbox = 2;
+                CREATE INDEX recipients_message_index ON recipients(message);
+                """
+            )
+            try expectCombinedCost(.init(recipient: "bob", mailboxID: .v10(1)))
+        }
+
+        @Test("A short date range does not read every label", arguments: [false, true])
+        func shortDateRange(hasLabelIndex: Bool) throws {
+            try addMessages(1 ... 20_000, mailbox: "1")
+            try store.execute("INSERT INTO labels SELECT ROWID, 4 FROM messages;")
+            if !hasLabelIndex { try store.execute("DROP INDEX labels_mailbox_id_index") }
+            for rowID in [4, 6] as [Int64] {
+                try expectCombinedCost(.init(mailboxID: .v10(rowID), startDate: Date(timeIntervalSince1970: 19_999)))
+            }
+        }
+
+        @Test("A count in a small home mailbox does not read every label")
+        func smallHomeMailboxCount() throws {
+            try addMessages(1 ... 30_000, mailbox: "1")
+            try addMessages(30_001 ... 30_100, mailbox: "3")
+            try store.execute("INSERT INTO labels SELECT ROWID, 4 FROM messages WHERE mailbox = 1;")
+            try expectCombinedCost(.init(mailboxID: .v10(4), homeMailboxIDs: [.v10(3)]))
         }
     }
 }

@@ -129,6 +129,7 @@ extension Message {
         ///
         /// The statement counts home messages and label messages separately,
         /// so that each count reads an index of the mailbox and not every message.
+        /// It is slow for a mailbox with many labels.
         /// The second count leaves out home messages, so a message counts once.
         /// - Parameter mailboxID: The mailbox that holds the messages or applies them as a label.
         static func labeledCountStatement(mailboxID: Mailbox.ID, homeMailboxIDs: Set<Mailbox.ID>?) -> (
@@ -199,14 +200,15 @@ extension Message {
             return (sql, bindings)
         }
 
-        /// Returns the SQL for a page of a mailbox that has few labels, and its bound values.
+        /// Returns the SQL for a page that finds home messages and label messages separately, and its bound values.
         ///
         /// The statement returns the same rows as ``statement(matchesLabels:hasAddressNames:countOnly:)``
         /// with label matching.
         /// That statement tests messages from the newest to the oldest until the page is full,
         /// so it reads most of the store when the mailbox is small or old.
         /// This statement finds the newest home messages and the newest label messages separately.
-        /// It reads every label of the mailbox, so it is slow for a mailbox with many labels.
+        /// It reads every label of the mailbox, and every home message if few of them match,
+        /// so it is slow for a large mailbox.
         /// - Parameters:
         ///   - mailboxID: The mailbox that holds the messages or applies them as a label.
         ///   - hasAddressNames: Whether the `addresses` table has a `comment` column with display names.
