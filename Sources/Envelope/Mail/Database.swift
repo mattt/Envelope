@@ -278,13 +278,19 @@ final class Database {
         let hasAddressNames = try columns(of: "addresses").contains("comment")
         let matchesLabels = try hasLabels
         let combined = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames)
-        let transform = { (row: Row) in try Message(row, store: self.versionURL.lastPathComponent) }
+        // A message without a received date has no place in the order, and would make its whole page fail.
+        // SQLite sorts such messages last, so leaving them out here does not end a page early,
+        // and a condition in the statement would cost a step for each message that a search tests.
+        let transform = { (row: Row) -> Message? in
+            if request.rowID == nil, row.double(5) == nil { return nil }
+            return try Message(row, store: self.versionURL.lastPathComponent)
+        }
         var records: [Message]
         if let mailboxID = request.mailboxID, matchesLabels {
             let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: hasAddressNames)
-            records = try queryLabeled(combined: combined, separate: separate, transform: transform)
+            records = try queryLabeled(combined: combined, separate: separate, transform: transform).compactMap { $0 }
         } else {
-            records = try query(combined.sql, combined.bindings, transform: transform)
+            records = try query(combined.sql, combined.bindings, transform: transform).compactMap { $0 }
         }
         let hasMore = records.count > request.limit
         if hasMore { records.removeLast(records.count - request.limit) }

@@ -219,6 +219,32 @@ extension MailTests {
             #expect(steps < 1000)
         }
 
+        @Test("A search of all mail that matches nothing runs one statement, without extra work for each message")
+        func searchWithoutMatches() throws {
+            try addMessages(1 ... 84_000, mailbox: "1 + n % 2")
+            let database = try openDatabase()
+            // The statement of Envelope 0.5.0.
+            let statement = """
+                SELECT m.ROWID, m.mailbox, b.url, s.subject, a.address, m.date_received, m.read, m.message_id
+                FROM messages m
+                JOIN mailboxes b ON b.ROWID = m.mailbox
+                LEFT JOIN subjects s ON s.ROWID = m.subject
+                LEFT JOIN addresses a ON a.ROWID = m.sender
+                WHERE instr(lower(COLUMN), lower(?)) > 0
+                ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?
+                """
+            for (column, request) in [
+                ("a.address", Message.FetchRequest(sender: "no match")), ("s.subject", .init(subject: "no match")),
+            ] {
+                let sql = statement.replacingOccurrences(of: "COLUMN", with: column)
+                let earlier = try steps(of: database) { try database.query(sql, [.text("no match"), .integer(31)]) { _ in } }
+                var page: [Message] = []
+                let steps = try steps(of: database) { page = try database.fetch(request) }
+                #expect(page.isEmpty)
+                #expect(steps < earlier + 500, "\(column)")
+            }
+        }
+
         @Test("Recent label matches do not make a page test every home message")
         func recentLabelMatches() throws {
             // Mailbox 1 has 60,000 old messages with eight recipients each; its labels are the newest messages, to Bob.

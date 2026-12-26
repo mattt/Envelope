@@ -69,6 +69,11 @@ extension MailTests {
             return store
         }
 
+        /// Reads a message, or returns `nil` for one without a received date, which a page leaves out.
+        private func message(_ row: Database.Row) throws -> Message? {
+            row.double(5) == nil ? nil : try Message(row, store: "V10")
+        }
+
         /// Creates a request with a mailbox and random other filters.
         private func randomRequest(using generator: inout SeededGenerator) -> Message.FetchRequest {
             var request = Message.FetchRequest(mailboxID: .v10(Int64.random(in: 1 ... 4, using: &generator)))
@@ -99,8 +104,8 @@ extension MailTests {
                 while true {
                     let combined = request.statement(matchesLabels: true, hasAddressNames: true)
                     let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: true)
-                    let expected = try database.query(combined.sql, combined.bindings) { try Message($0, store: "V10") }
-                    let actual = try database.query(separate.sql, separate.bindings) { try Message($0, store: "V10") }
+                    let expected = try database.query(combined.sql, combined.bindings) { try message($0) }.compactMap { $0 }
+                    let actual = try database.query(separate.sql, separate.bindings) { try message($0) }.compactMap { $0 }
                     try #require(actual == expected, "\(request)")
 
                     // Follow the cursor as a caller does, until no page remains.

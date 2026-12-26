@@ -349,12 +349,6 @@ extension Message {
                 conditions.append("m.date_received <= ? AND (m.date_received < ? OR m.ROWID < ?)")
                 bindings += [.double(cursor.receivedTimestamp), .double(cursor.receivedTimestamp), .integer(cursor.rowID)]
             }
-            if !countOnly, rowID == nil {
-                // A message without a received date has no place in the order,
-                // and one such message would make its whole page fail.
-                conditions.append("m.date_received IS NOT NULL")
-            }
-
             let whereClause =
                 conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
             return (whereClause, bindings)
