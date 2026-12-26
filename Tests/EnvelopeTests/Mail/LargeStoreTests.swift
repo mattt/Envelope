@@ -203,6 +203,22 @@ extension MailTests {
             #expect(try database.fetch(request).map(\.id.rowID) == (0 ..< 30).map { 20_031 - $0 })
         }
 
+        @Test("A page after a late cursor does not read the pages before it", arguments: [nil, 5] as [Int64?])
+        func lateCursor(rowID: Int64?) throws {
+            try addMessages(1 ... 100_000, mailbox: "1")
+            try store.execute("INSERT INTO labels SELECT ROWID, 5 FROM messages;")
+            let database = try openDatabase()
+            let request = Message.FetchRequest(
+                mailboxID: rowID.map { .v10($0) },
+                limit: 2,
+                cursor: Message.FetchRequest.Cursor("V10:8200.0:8200")
+            )
+            var page: [Message] = []
+            let steps = try steps(of: database) { page = try database.fetch(request) }
+            #expect(page.map(\.id.rowID) == [8199, 8198])
+            #expect(steps < 1000)
+        }
+
         @Test("Recent label matches do not make a page test every home message")
         func recentLabelMatches() throws {
             // Mailbox 1 has 60,000 old messages with eight recipients each; its labels are the newest messages, to Bob.

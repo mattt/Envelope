@@ -345,7 +345,8 @@ extension Message {
             }
             if let cursor, !countOnly {
                 // Results are newest first, so the next page starts below the cursor.
-                conditions.append("(m.date_received < ? OR (m.date_received = ? AND m.ROWID < ?))")
+                // The upper bound lets SQLite start at the cursor's date in an index.
+                conditions.append("m.date_received <= ? AND (m.date_received < ? OR m.ROWID < ?)")
                 bindings += [.double(cursor.receivedTimestamp), .double(cursor.receivedTimestamp), .integer(cursor.rowID)]
             }
             if !countOnly, rowID == nil {
