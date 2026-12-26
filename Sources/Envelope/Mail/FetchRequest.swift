@@ -173,6 +173,110 @@ extension Message {
         func statement(matchesLabels: Bool, hasAddressNames: Bool = false, countOnly: Bool = false) -> (
             sql: String, bindings: [Database.Binding]
         ) {
+            var (whereClause, bindings) = filters(
+                matchesLabels: matchesLabels,
+                hasAddressNames: hasAddressNames,
+                countOnly: countOnly
+            )
+            if !countOnly {
+                bindings.append(pageLimit)
+            }
+            // Both pages and counts exclude messages whose home mailbox is missing.
+            var joins = ["JOIN mailboxes b ON b.ROWID = m.mailbox"]
+            if !countOnly || subject != nil {
+                joins.append("LEFT JOIN subjects s ON s.ROWID = m.subject")
+            }
+            if !countOnly || sender != nil {
+                joins.append("LEFT JOIN addresses a ON a.ROWID = m.sender")
+            }
+            let sql = """
+                SELECT \(countOnly ? "COUNT(*)" : Self.pageColumns(hasAddressNames: hasAddressNames))
+                FROM messages m
+                \(joins.joined(separator: "\n"))
+                \(whereClause)
+                \(countOnly ? "" : Self.pageOrder)
+                """
+            return (sql, bindings)
+        }
+
+        /// Returns the SQL for a page of a mailbox that has few labels, and its bound values.
+        ///
+        /// The statement returns the same rows as ``statement(matchesLabels:hasAddressNames:countOnly:)``
+        /// with label matching.
+        /// That statement tests messages from the newest to the oldest until the page is full,
+        /// so it reads most of the store when the mailbox is small or old.
+        /// This statement finds the newest home messages and the newest label messages separately.
+        /// It reads every label of the mailbox, so it is slow for a mailbox with many labels.
+        /// - Parameters:
+        ///   - mailboxID: The mailbox that holds the messages or applies them as a label.
+        ///   - hasAddressNames: Whether the `addresses` table has a `comment` column with display names.
+        func separatePageStatement(mailboxID: Mailbox.ID, hasAddressNames: Bool = false) -> (
+            sql: String, bindings: [Database.Binding]
+        ) {
+            var homeRequest = self
+            homeRequest.mailboxID = mailboxID
+            let home = homeRequest.filters(matchesLabels: false, hasAddressNames: hasAddressNames)
+            // The labels subquery replaces the mailbox filter.
+            var labelRequest = self
+            labelRequest.mailboxID = nil
+            let label = labelRequest.filters(matchesLabels: false, hasAddressNames: hasAddressNames)
+
+            let joins = """
+                JOIN mailboxes b ON b.ROWID = m.mailbox
+                LEFT JOIN subjects s ON s.ROWID = m.subject
+                LEFT JOIN addresses a ON a.ROWID = m.sender
+                """
+            // UNION keeps one row for a message that is in both parts.
+            // CROSS JOIN makes SQLite read the labels, and then the page, first,
+            // even without index statistics.
+            let sql = """
+                SELECT \(Self.pageColumns(hasAddressNames: hasAddressNames))
+                FROM (
+                SELECT * FROM (SELECT m.ROWID AS id FROM messages m
+                \(joins)
+                \(home.whereClause)
+                \(Self.pageOrder))
+                UNION
+                SELECT * FROM (SELECT m.ROWID AS id
+                FROM (SELECT DISTINCT message_id FROM labels WHERE mailbox_id = ?) l
+                CROSS JOIN messages m ON m.ROWID = l.message_id
+                \(joins)
+                \(label.whereClause)
+                \(Self.pageOrder))
+                ) p
+                CROSS JOIN messages m ON m.ROWID = p.id
+                \(joins)
+                \(Self.pageOrder)
+                """
+            let bindings =
+                home.bindings + [pageLimit]
+                + [.integer(mailboxID.rowID)] + label.bindings + [pageLimit]
+                + [pageLimit]
+            return (sql, bindings)
+        }
+
+        /// The columns that ``Message`` reads from a page statement.
+        private static func pageColumns(hasAddressNames: Bool) -> String {
+            "m.ROWID, m.mailbox, b.url, s.subject, a.address, m.date_received, m.read, m.message_id, "
+                + (hasAddressNames ? "a.comment" : "NULL")
+        }
+
+        /// The order and limit of a page statement.
+        private static let pageOrder = "ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
+
+        /// The bound value for the limit of a page statement.
+        ///
+        /// One extra row shows whether another page follows.
+        private var pageLimit: Database.Binding {
+            .integer(Int64(limit) + 1)
+        }
+
+        /// Returns a `WHERE` clause for the filters and the cursor, and its bound values, in placeholder order.
+        ///
+        /// The clause is empty if the request has no filters.
+        private func filters(matchesLabels: Bool, hasAddressNames: Bool, countOnly: Bool = false) -> (
+            whereClause: String, bindings: [Database.Binding]
+        ) {
             var conditions: [String] = []
             var bindings: [Database.Binding] = []
 
@@ -241,35 +345,9 @@ extension Message {
                 conditions.append("(m.date_received < ? OR (m.date_received = ? AND m.ROWID < ?))")
                 bindings += [.double(cursor.receivedTimestamp), .double(cursor.receivedTimestamp), .integer(cursor.rowID)]
             }
-            if !countOnly {
-                // One extra row shows whether another page follows.
-                bindings.append(.integer(Int64(limit) + 1))
-            }
-
             let whereClause =
                 conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
-            let columns =
-                countOnly
-                ? "COUNT(*)"
-                : "m.ROWID, m.mailbox, b.url, s.subject, a.address, m.date_received, m.read, m.message_id, "
-                    + (hasAddressNames ? "a.comment" : "NULL")
-            let pagination = countOnly ? "" : "ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
-            // Both pages and counts exclude messages whose home mailbox is missing.
-            var joins = ["JOIN mailboxes b ON b.ROWID = m.mailbox"]
-            if !countOnly || subject != nil {
-                joins.append("LEFT JOIN subjects s ON s.ROWID = m.subject")
-            }
-            if !countOnly || sender != nil {
-                joins.append("LEFT JOIN addresses a ON a.ROWID = m.sender")
-            }
-            let sql = """
-                SELECT \(columns)
-                FROM messages m
-                \(joins.joined(separator: "\n"))
-                \(whereClause)
-                \(pagination)
-                """
-            return (sql, bindings)
+            return (whereClause, bindings)
         }
     }
 }

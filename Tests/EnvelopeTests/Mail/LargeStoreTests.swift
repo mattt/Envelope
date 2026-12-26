@@ -49,5 +49,42 @@ extension MailTests {
             let scoped = Message.FetchRequest(mailboxID: .v10(4), homeMailboxIDs: [.v10(2)], startDate: recent)
             #expect(try database.search(scoped).indexedMessageCount == 0)
         }
+
+        @Test("A page of a small or old mailbox finishes without a date range", arguments: [3, 4] as [Int64])
+        func smallMailboxPagesFinish(rowID: Int64) throws {
+            let database = try Database(root: store.root)
+            // Mailbox 3 is the home of its messages, and mailbox 4 is a label of mailbox 1's messages.
+            let homeRowID: Int64 = rowID == 3 ? 3 : 1
+            let expected = rowID == 3 ? (1 ... 200).reversed() : (201 ... 600).filter { $0 % 2 == 1 }.reversed()
+            var request = Message.FetchRequest(mailboxID: .v10(rowID), limit: 100)
+            let first = try database.search(request)
+            #expect(first.records.map(\.id.rowID) == expected.prefix(100).map(Int64.init))
+            request.cursor = try #require(first.nextCursor)
+            let second = try database.search(request)
+            #expect(second.records.map(\.id.rowID) == expected.dropFirst(100).map(Int64.init))
+            #expect(second.nextCursor == nil)
+
+            #expect(try database.fetch(.init(sender: "alice", mailboxID: .v10(rowID))).count == 30)
+            #expect(try database.fetch(.init(sender: "no match", mailboxID: .v10(rowID))).isEmpty)
+            #expect(try database.fetch(.init(mailboxID: .v10(rowID), isRead: true)).isEmpty)
+            #expect(try database.fetch(.init(mailboxID: .v10(rowID), homeMailboxIDs: [.v10(homeRowID)])).count == 30)
+            #expect(try database.fetch(.init(mailboxID: .v10(rowID), homeMailboxIDs: [.v10(2)])).isEmpty)
+        }
+
+        @Test("A page of an empty mailbox finishes without a date range")
+        func emptyMailboxPageFinishes() throws {
+            let database = try Database(root: store.root)
+            #expect(try database.fetch(.init(mailboxID: .v10(6))).isEmpty)
+        }
+
+        @Test("A page of a mailbox with many labels does not read every label")
+        func largeLabelPageStopsEarly() throws {
+            // Reading each of the 299,900 labels and its message takes longer than this limit.
+            let database = try Database(root: store.root, configuration: .init(queryTimeLimit: .milliseconds(50)))
+            let expected = (0 ..< 30).map { Int64(599_999 - 2 * $0) }
+            let recent = Date(timeIntervalSince1970: 599_900 * 300)
+            #expect(try database.fetch(.init(mailboxID: .v10(5))).map(\.id.rowID) == expected)
+            #expect(try database.fetch(.init(mailboxID: .v10(5), startDate: recent)).map(\.id.rowID) == expected)
+        }
     }
 }

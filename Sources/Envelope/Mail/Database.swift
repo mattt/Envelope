@@ -269,7 +269,14 @@ final class Database {
             }
         }
         let hasAddressNames = try columns(of: "addresses").contains("comment")
-        let (sql, bindings) = request.statement(matchesLabels: try hasLabels, hasAddressNames: hasAddressNames)
+        let matchesLabels = try hasLabels
+        let sql: String
+        let bindings: [Binding]
+        if let mailboxID = request.mailboxID, matchesLabels, try hasFewLabels(mailboxID) {
+            (sql, bindings) = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: hasAddressNames)
+        } else {
+            (sql, bindings) = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames)
+        }
         var records = try query(sql, bindings) { try Message($0, store: versionURL.lastPathComponent) }
         let hasMore = records.count > request.limit
         if hasMore { records.removeLast(records.count - request.limit) }
@@ -307,6 +314,23 @@ final class Database {
             try query("SELECT message_id, mailbox_id FROM labels LIMIT 0") { _ in }
             return true
         }
+    }
+
+    /// The largest number of labels for which a page reads every label of its mailbox.
+    ///
+    /// A mailbox with more labels usually has enough recent messages
+    /// that reading the store's messages from the newest fills a page sooner.
+    static let fewLabelsLimit = 20_000
+
+    /// Returns whether a mailbox has at most ``fewLabelsLimit`` labels.
+    ///
+    /// The store must have a `labels` table.
+    private func hasFewLabels(_ mailboxID: Mailbox.ID) throws -> Bool {
+        let count = try query(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM labels WHERE mailbox_id = ? LIMIT ?)",
+            [.integer(mailboxID.rowID), .integer(Int64(Self.fewLabelsLimit) + 1)]
+        ) { $0.integer(0) ?? 0 }
+        return count.first.map { $0 <= Self.fewLabelsLimit } ?? true
     }
 
     /// Returns the names of a table's columns, or an empty set if the table does not exist.
