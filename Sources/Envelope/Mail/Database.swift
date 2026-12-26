@@ -357,7 +357,10 @@ final class Database {
         }
         do {
             return try query(separate.sql, separate.bindings, stepLimit: Self.separateStepLimit, transform: transform)
-        } catch is StepLimitReached {}
+        } catch is StepLimitReached {
+        } catch MailError.queryTimedOut {
+            // The combined statement can still finish within its own time limit.
+        }
         return try query(combined.sql, combined.bindings, transform: transform)
     }
 
@@ -445,10 +448,13 @@ final class Database {
 
     /// Converts a SQLite result code to an error.
     private func checkResult(_ result: Int32, budget: QueryBudget) throws {
-        try budget.check()
         switch result & 0xff {
         case SQLITE_OK, SQLITE_DONE:
-            return
+            try budget.check()
+        case SQLITE_INTERRUPT:
+            // The progress handler stopped the statement for one of these reasons.
+            try budget.check()
+            throw StepLimitReached()
         case SQLITE_BUSY, SQLITE_LOCKED:
             throw MailError.databaseBusy
         default:
@@ -490,7 +496,6 @@ final class Database {
         func check() throws {
             try cancellation.check()
             guard ContinuousClock.now < deadline else { throw MailError.queryTimedOut }
-            if hasReachedStepLimit { throw StepLimitReached() }
         }
     }
 }

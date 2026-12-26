@@ -172,7 +172,35 @@ extension MailTests {
             var page: [Message] = []
             let steps = try steps(of: database) { page = try database.fetch(request) }
             #expect(page.map(\.id.rowID) == [1])
-            #expect(steps > Database.combinedStepLimit + Database.separateStepLimit)
+            // The last statement runs in full after both limits.
+            let combined = request.statement(matchesLabels: true)
+            let combinedSteps = try self.steps(of: database) { try database.query(combined.sql, combined.bindings) { _ in } }
+            let limits = Database.combinedStepLimit + Database.separateStepLimit
+            #expect(steps > limits + combinedSteps - 1000)
+            #expect(steps < limits + combinedSteps + 10_000)
+        }
+
+        @Test("A search finishes when its separate statement reaches the time limit")
+        func searchBeyondSeparateTimeLimit() throws {
+            // Mailbox 1 has 20,000 old messages with a subject of 1 MB, which is slow to search but takes few steps.
+            // Its labels are 31 messages with the subject "Other", older than 43,969 messages of mailbox 2.
+            try addMessages(1 ... 64_000, mailbox: "CASE WHEN n <= 20000 THEN 1 ELSE 2 END")
+            try store.execute(
+                """
+                INSERT INTO subjects VALUES (3, hex(zeroblob(500000)));
+                UPDATE messages SET subject = 3 WHERE mailbox = 1;
+                UPDATE messages SET subject = 2 WHERE ROWID BETWEEN 20001 AND 20031;
+                INSERT INTO labels SELECT ROWID, 1 FROM messages WHERE ROWID BETWEEN 20001 AND 20031;
+                """
+            )
+            let database = try Database(
+                root: store.root,
+                configuration: .init(queryTimeLimit: .seconds(1), snapshotTimeLimit: .seconds(60))
+            )
+            let request = Message.FetchRequest(subject: "other", mailboxID: .v10(1))
+            let separate = request.separatePageStatement(mailboxID: .v10(1))
+            #expect(throws: MailError.queryTimedOut) { try database.query(separate.sql, separate.bindings) { _ in } }
+            #expect(try database.fetch(request).map(\.id.rowID) == (0 ..< 30).map { 20_031 - $0 })
         }
 
         @Test("Recent label matches do not make a page test every home message")

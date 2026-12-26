@@ -161,6 +161,16 @@ extension MailTests {
             #expect(try database.fetch(next).map(\.id.rowID) == [2])
         }
 
+        @Test("A database error after the deadline is not reported as a timeout")
+        func errorAfterDeadline() throws {
+            let database = try Database(root: store.root, configuration: .init(queryTimeLimit: .milliseconds(100)))
+            // The first column takes longer than the limit in one step, and the second one overflows.
+            let error = #expect(throws: MailError.self) {
+                try database.query("SELECT length(hex(zeroblob(150000000))), abs(-9223372036854775807 - 1)") { _ in }
+            }
+            #expect(error == .queryFailed("integer overflow"))
+        }
+
         @Test("A throwing transform releases the read lock")
         func thrownTransformReleasesReadLock() throws {
             let database = try Database(root: store.root)
