@@ -76,7 +76,7 @@ public struct Message: Sendable, Hashable, Identifiable {
     /// Cursors keep this value, so that they compare with the column exactly.
     let receivedTimestamp: Double
 
-    /// Reads the current row of a statement from ``FetchRequest/statement(matchesLabels:hasAddressNames:countOnly:)``.
+    /// Reads the current row of a statement from ``FetchRequest/statement(matchesLabels:hasAddressNames:usesHomeIndex:countOnly:)``.
     init(_ row: Database.Row, store: String) throws {
         guard let rowID = row.integer(0), let mailboxID = row.integer(1),
             let date = row.double(5), date.isFinite

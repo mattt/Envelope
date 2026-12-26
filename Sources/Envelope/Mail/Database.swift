@@ -289,6 +289,10 @@ final class Database {
         if let mailboxID = request.mailboxID, matchesLabels {
             let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: hasAddressNames)
             records = try queryLabeled(combined: combined, separate: separate, transform: transform).compactMap { $0 }
+        } else if request.homeMailboxIDs != nil {
+            // The messages of a small or old account are far from the newest ones.
+            let indexed = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames, usesHomeIndex: true)
+            records = try queryLabeled(combined: combined, separate: indexed, transform: transform).compactMap { $0 }
         } else {
             records = try query(combined.sql, combined.bindings, transform: transform).compactMap { $0 }
         }
@@ -348,6 +352,7 @@ final class Database {
     /// and then the separate statement gets a larger number.
     /// If neither finishes, the combined statement runs again without a step limit.
     /// Each run has the time limit of a statement.
+    /// For a search of whole accounts, the separate statement starts from an index of their home mailboxes.
     /// On a slow computer, the first run can reach that limit before its step limit.
     /// Then the separate statement is the last one, because the combined statement would stop again.
     private func queryLabeled<T>(
