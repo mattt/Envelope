@@ -197,12 +197,14 @@ extension Message {
             if !countOnly || sender != nil {
                 joins.append("LEFT JOIN addresses a ON a.ROWID = m.sender")
             }
+            // The plus sign keeps SQLite from reading messages by date instead of from the home mailboxes.
+            let order = countOnly ? "" : usesHomeIndex ? Self.sortedPageOrder : Self.pageOrder
             let sql = """
                 SELECT \(countOnly ? "COUNT(*)" : Self.pageColumns(hasAddressNames: hasAddressNames))
                 FROM messages m
                 \(joins.joined(separator: "\n"))
                 \(whereClause)
-                \(countOnly ? "" : Self.pageOrder)
+                \(order)
                 """
             return (sql, bindings)
         }
@@ -272,6 +274,8 @@ extension Message {
 
         /// The order and limit of a page statement.
         private static let pageOrder = "ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
+        /// The same order and limit, for a statement that must not read an index in that order.
+        private static let sortedPageOrder = "ORDER BY +m.date_received DESC, m.ROWID DESC LIMIT ?"
 
         /// The bound value for the limit of a page statement.
         ///

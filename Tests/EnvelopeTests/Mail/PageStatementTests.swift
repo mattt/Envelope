@@ -107,6 +107,9 @@ extension MailTests {
                     let expected = try database.query(combined.sql, combined.bindings) { try message($0) }.compactMap { $0 }
                     let actual = try database.query(separate.sql, separate.bindings) { try message($0) }.compactMap { $0 }
                     try #require(actual == expected, "\(request)")
+                    let indexed = request.statement(matchesLabels: true, hasAddressNames: true, usesHomeIndex: true)
+                    let fromIndex = try database.query(indexed.sql, indexed.bindings) { try message($0) }.compactMap { $0 }
+                    try #require(fromIndex == expected, "\(request)")
 
                     // Follow the cursor as a caller does, until no page remains.
                     let page = expected.prefix(request.limit)

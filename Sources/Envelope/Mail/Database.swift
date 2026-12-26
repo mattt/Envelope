@@ -292,7 +292,8 @@ final class Database {
         } else if request.homeMailboxIDs != nil {
             // The messages of a small or old account are far from the newest ones.
             let indexed = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames, usesHomeIndex: true)
-            records = try queryLabeled(combined: combined, separate: indexed, transform: transform).compactMap { $0 }
+            records = try queryLabeled(combined: combined, separate: indexed, separateStepLimit: nil, transform: transform)
+                .compactMap { $0 }
         } else {
             records = try query(combined.sql, combined.bindings, transform: transform).compactMap { $0 }
         }
@@ -353,11 +354,14 @@ final class Database {
     /// If neither finishes, the combined statement runs again without a step limit.
     /// Each run has the time limit of a statement.
     /// For a search of whole accounts, the separate statement starts from an index of their home mailboxes.
+    /// It has no step limit, because the combined statement is usually slower
+    /// and is useful only after the separate one reaches the time limit.
     /// On a slow computer, the first run can reach that limit before its step limit.
     /// Then the separate statement is the last one, because the combined statement would stop again.
     private func queryLabeled<T>(
         combined: (sql: String, bindings: [Binding]),
         separate: (sql: String, bindings: [Binding]),
+        separateStepLimit: Int? = Database.separateStepLimit,
         transform: (Row) throws -> T
     ) throws -> [T] {
         do {
@@ -367,7 +371,7 @@ final class Database {
             return try query(separate.sql, separate.bindings, transform: transform)
         }
         do {
-            return try query(separate.sql, separate.bindings, stepLimit: Self.separateStepLimit, transform: transform)
+            return try query(separate.sql, separate.bindings, stepLimit: separateStepLimit, transform: transform)
         } catch is StepLimitReached {
         } catch MailError.queryTimedOut {
             // The combined statement can still finish within its own time limit.

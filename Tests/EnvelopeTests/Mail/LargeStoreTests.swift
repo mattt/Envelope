@@ -291,6 +291,51 @@ extension MailTests {
             }
         }
 
+        @Test("Only the time limit stops the index statement of a search of whole accounts")
+        func homeMailboxSearchBeyondStepLimit() throws {
+            // Mailbox 3 has the 60,000 oldest messages, with five recipients each.
+            try addMessages(1 ... 200_000, mailbox: "CASE WHEN n <= 60000 THEN 3 ELSE 1 END")
+            try store.execute(
+                """
+                CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER, type INTEGER, address INTEGER);
+                INSERT INTO recipients (message, type, address)
+                    SELECT m.ROWID, 0, 1 FROM messages m JOIN (VALUES (1), (2), (3), (4), (5)) WHERE m.mailbox = 3;
+                CREATE INDEX recipients_message_index ON recipients(message);
+                """
+            )
+            let database = try openDatabase()
+            let request = Message.FetchRequest(recipient: "no match", homeMailboxIDs: [.v10(3)])
+            let indexed = request.statement(matchesLabels: true, usesHomeIndex: true)
+            let indexedSteps = try steps(of: database) { try database.query(indexed.sql, indexed.bindings) { _ in } }
+            #expect(indexedSteps > Database.separateStepLimit)
+            var page: [Message] = []
+            let steps = try steps(of: database) { page = try database.fetch(request) }
+            #expect(page.isEmpty)
+            #expect(steps < Database.combinedStepLimit + indexedSteps + 5000)
+        }
+
+        @Test("The index statement starts from the home mailboxes of an account with most of the mailboxes", arguments: [true, false])
+        func manyHomeMailboxes(hasStatistics: Bool) throws {
+            // Mailboxes 11 through 70 have the 1,200 oldest messages.
+            try addMessages(1 ... 200_000, mailbox: "CASE WHEN n <= 1200 THEN 11 + n % 60 ELSE 1 END")
+            try store.execute(
+                """
+                WITH RECURSIVE counter(n) AS (SELECT 11 UNION ALL SELECT n + 1 FROM counter WHERE n < 70)
+                INSERT INTO mailboxes SELECT n, 'imap://other/' || n FROM counter;
+                """
+            )
+            if hasStatistics { try store.execute("ANALYZE;") }
+            let database = try openDatabase()
+            let request = Message.FetchRequest(homeMailboxIDs: Set((11 ... 70).map { .v10($0) }))
+            let indexed = request.statement(matchesLabels: true, usesHomeIndex: true)
+            var rowIDs: [Int64?] = []
+            let steps = try steps(of: database) {
+                rowIDs = try database.query(indexed.sql, indexed.bindings) { $0.integer(0) }
+            }
+            #expect(rowIDs == (0 ... 30).map { 1200 - $0 })
+            #expect(steps < 100_000)
+        }
+
         @Test("A count in a small home mailbox does not read every label")
         func smallHomeMailboxCount() throws {
             try addMessages(1 ... 30_000, mailbox: "1")
