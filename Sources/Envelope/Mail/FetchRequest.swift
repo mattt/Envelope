@@ -171,13 +171,19 @@ extension Message {
         /// - Parameters:
         ///   - matchesLabels: Whether the mailbox filter also matches label membership.
         ///   - hasAddressNames: Whether the `addresses` table has a `comment` column with display names.
+        ///   - usesHomeIndex: Whether a page can start from the messages of ``homeMailboxIDs`` in an index.
+        ///     Otherwise, it reads messages by date. The result is the same.
         ///   - countOnly: Whether the statement counts the matches without pagination.
-        func statement(matchesLabels: Bool, hasAddressNames: Bool = false, countOnly: Bool = false) -> (
-            sql: String, bindings: [Database.Binding]
-        ) {
+        func statement(
+            matchesLabels: Bool,
+            hasAddressNames: Bool = false,
+            usesHomeIndex: Bool = false,
+            countOnly: Bool = false
+        ) -> (sql: String, bindings: [Database.Binding]) {
             var (whereClause, bindings) = filters(
                 matchesLabels: matchesLabels,
                 hasAddressNames: hasAddressNames,
+                usesHomeIndex: usesHomeIndex,
                 countOnly: countOnly
             )
             if !countOnly {
@@ -191,19 +197,21 @@ extension Message {
             if !countOnly || sender != nil {
                 joins.append("LEFT JOIN addresses a ON a.ROWID = m.sender")
             }
+            // The plus sign keeps SQLite from reading messages by date instead of from the home mailboxes.
+            let order = countOnly ? "" : usesHomeIndex ? Self.sortedPageOrder : Self.pageOrder
             let sql = """
                 SELECT \(countOnly ? "COUNT(*)" : Self.pageColumns(hasAddressNames: hasAddressNames))
                 FROM messages m
                 \(joins.joined(separator: "\n"))
                 \(whereClause)
-                \(countOnly ? "" : Self.pageOrder)
+                \(order)
                 """
             return (sql, bindings)
         }
 
         /// Returns the SQL for a page that finds home messages and label messages separately, and its bound values.
         ///
-        /// The statement returns the same rows as ``statement(matchesLabels:hasAddressNames:countOnly:)``
+        /// The statement returns the same rows as ``statement(matchesLabels:hasAddressNames:usesHomeIndex:countOnly:)``
         /// with label matching.
         /// That statement tests messages from the newest to the oldest until the page is full,
         /// so it reads most of the store when the mailbox is small or old.
@@ -266,6 +274,8 @@ extension Message {
 
         /// The order and limit of a page statement.
         private static let pageOrder = "ORDER BY m.date_received DESC, m.ROWID DESC LIMIT ?"
+        /// The same order and limit, for a statement that must not read an index in that order.
+        private static let sortedPageOrder = "ORDER BY +m.date_received DESC, m.ROWID DESC LIMIT ?"
 
         /// The bound value for the limit of a page statement.
         ///
@@ -277,7 +287,7 @@ extension Message {
         /// Returns a `WHERE` clause for the filters and the cursor, and its bound values, in placeholder order.
         ///
         /// The clause is empty if the request has no filters.
-        private func filters(matchesLabels: Bool, hasAddressNames: Bool, countOnly: Bool = false) -> (
+        private func filters(matchesLabels: Bool, hasAddressNames: Bool, usesHomeIndex: Bool = false, countOnly: Bool = false) -> (
             whereClause: String, bindings: [Database.Binding]
         ) {
             var conditions: [String] = []
@@ -324,7 +334,9 @@ extension Message {
             }
             if let homeMailboxIDs {
                 let condition = Self.homeCondition(homeMailboxIDs)
-                conditions.append(condition.sql)
+                // The plus sign keeps SQLite from collecting every message of whole accounts
+                // through an index before it sorts them. A count has no order, so the index is best.
+                conditions.append(usesHomeIndex || countOnly || homeMailboxIDs.isEmpty ? condition.sql : "+" + condition.sql)
                 bindings += condition.bindings
             }
             if let startDate {
