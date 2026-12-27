@@ -116,16 +116,19 @@ extension MailTests {
         @Test("A count timeout preserves the completed search page", arguments: [false, true])
         func countTimeoutPreservesSearchPage(snapshotLimit: Bool) throws {
             // These older messages do not enter the indexed date range of the page.
-            // Their unindexed label lookups make the scope count exceed its budget.
+            // Reading a home mailbox is slow in this store,
+            // so the scope count, which reads that of every message, exceeds its budget.
             try store.execute(
                 """
+                ALTER TABLE messages RENAME COLUMN mailbox TO home;
+                ALTER TABLE messages ADD COLUMN mailbox INTEGER
+                    GENERATED ALWAYS AS (home + 0 * length(hex(zeroblob(20000 + home)))) VIRTUAL;
                 CREATE INDEX messages_date_received ON messages(date_received);
                 WITH RECURSIVE counter(n) AS (
                     SELECT 4 UNION ALL SELECT n + 1 FROM counter WHERE n < 20000
                 )
                 INSERT INTO messages
                     SELECT n, 2, 1, 1, -n, 0, 'old@example.com' FROM counter;
-                INSERT INTO labels SELECT ROWID, 2 FROM messages WHERE ROWID >= 4;
                 """
             )
             let database = try Database(
@@ -156,6 +159,16 @@ extension MailTests {
             var next = request
             next.cursor = result.nextCursor
             #expect(try database.fetch(next).map(\.id.rowID) == [2])
+        }
+
+        @Test("A database error after the deadline is not reported as a timeout")
+        func errorAfterDeadline() throws {
+            let database = try Database(root: store.root, configuration: .init(queryTimeLimit: .milliseconds(100)))
+            // The first column takes longer than the limit in one step, and the second one overflows.
+            let error = #expect(throws: MailError.self) {
+                try database.query("SELECT length(hex(zeroblob(150000000))), abs(-9223372036854775807 - 1)") { _ in }
+            }
+            #expect(error == .queryFailed("integer overflow"))
         }
 
         @Test("A throwing transform releases the read lock")

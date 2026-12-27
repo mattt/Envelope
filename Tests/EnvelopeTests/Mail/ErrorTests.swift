@@ -54,6 +54,13 @@ extension MailTests {
             #expect(error.localizedDescription == description)
         }
 
+        @Test("The time-limit error suggests a date range, and not other filters")
+        func timeLimitErrorSuggestsDateRange() {
+            let description = MailError.queryTimedOut.localizedDescription
+            #expect(description.contains("date range"))
+            #expect(!description.contains("filters"))
+        }
+
         @Test("The limit error names the maximum limit")
         func limitErrorNamesMaximum() {
             #expect(Message.FetchRequest.ValidationError.limitOutOfRange.localizedDescription.contains("\(Message.FetchRequest.maximumLimit)"))

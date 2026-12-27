@@ -31,6 +31,10 @@ final class Database {
     /// The time at which statements in the current snapshot stop, if a snapshot sets one.
     var snapshotDeadline: ContinuousClock.Instant?
     private let cancellation: Cancellation
+    /// The number of virtual machine steps that the finished statements of this connection ran.
+    ///
+    /// Unlike a time, the number does not depend on other work of the computer.
+    private(set) var stepCount = 0
 
     /// Finds the newest store and its index without opening a connection.
     ///
@@ -205,9 +209,20 @@ final class Database {
             let count: Int?
             do {
                 let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
-                let matchesLabels = try request.mailboxID != nil && hasLabels
-                let (sql, bindings) = scope.statement(matchesLabels: matchesLabels, countOnly: true)
-                count = Int(try query(sql, bindings) { $0.integer(0) ?? 0 }.first ?? 0)
+                let counts: [Int64]
+                if let mailboxID = request.mailboxID, try hasLabels {
+                    counts = try queryLabeled(
+                        combined: scope.statement(matchesLabels: true, countOnly: true),
+                        separate: Message.FetchRequest.labeledCountStatement(
+                            mailboxID: mailboxID,
+                            homeMailboxIDs: request.homeMailboxIDs
+                        )
+                    ) { $0.integer(0) ?? 0 }
+                } else {
+                    let (sql, bindings) = scope.statement(matchesLabels: false, countOnly: true)
+                    counts = try query(sql, bindings) { $0.integer(0) ?? 0 }
+                }
+                count = Int(counts.first ?? 0)
             } catch MailError.queryTimedOut {
                 count = nil
             }
@@ -261,8 +276,22 @@ final class Database {
             }
         }
         let hasAddressNames = try columns(of: "addresses").contains("comment")
-        let (sql, bindings) = request.statement(matchesLabels: try hasLabels, hasAddressNames: hasAddressNames)
-        var records = try query(sql, bindings) { try Message($0, store: versionURL.lastPathComponent) }
+        let matchesLabels = try hasLabels
+        let combined = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames)
+        // A message without a received date has no place in the order, and would make its whole page fail.
+        // SQLite sorts such messages last, so leaving them out here does not end a page early,
+        // and a condition in the statement would cost a step for each message that a search tests.
+        let transform = { (row: Row) -> Message? in
+            if request.rowID == nil, row.double(5) == nil { return nil }
+            return try Message(row, store: self.versionURL.lastPathComponent)
+        }
+        var records: [Message]
+        if let mailboxID = request.mailboxID, matchesLabels {
+            let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: hasAddressNames)
+            records = try queryLabeled(combined: combined, separate: separate, transform: transform).compactMap { $0 }
+        } else {
+            records = try query(combined.sql, combined.bindings, transform: transform).compactMap { $0 }
+        }
         let hasMore = records.count > request.limit
         if hasMore { records.removeLast(records.count - request.limit) }
         return (records, hasMore)
@@ -301,6 +330,46 @@ final class Database {
         }
     }
 
+    /// The number of steps after which a search stops its combined statement and tries the separate one.
+    ///
+    /// The steps take about 10 milliseconds.
+    static let combinedStepLimit = 500_000
+    /// The number of steps after which a search stops its separate statement.
+    static let separateStepLimit = 4_000_000
+
+    /// Runs the first of two equivalent statements for a labeled mailbox that finishes in a moderate number of steps.
+    ///
+    /// The combined statement tests one message at a time, from the newest for a page.
+    /// It stops early when the mailbox has many recent matches or another filter selects few messages,
+    /// but reads most of the store when the mailbox is small or old.
+    /// The separate statement reads the home messages and the labels of the mailbox,
+    /// so it is slow when the mailbox has many of them.
+    /// No cheap test tells which one is faster, so the combined statement gets a small number of steps,
+    /// and then the separate statement gets a larger number.
+    /// If neither finishes, the combined statement runs again without a step limit.
+    /// Each run has the time limit of a statement.
+    /// On a slow computer, the first run can reach that limit before its step limit.
+    /// Then the separate statement is the last one, because the combined statement would stop again.
+    private func queryLabeled<T>(
+        combined: (sql: String, bindings: [Binding]),
+        separate: (sql: String, bindings: [Binding]),
+        transform: (Row) throws -> T
+    ) throws -> [T] {
+        do {
+            return try query(combined.sql, combined.bindings, stepLimit: Self.combinedStepLimit, transform: transform)
+        } catch is StepLimitReached {
+        } catch MailError.queryTimedOut {
+            return try query(separate.sql, separate.bindings, transform: transform)
+        }
+        do {
+            return try query(separate.sql, separate.bindings, stepLimit: Self.separateStepLimit, transform: transform)
+        } catch is StepLimitReached {
+        } catch MailError.queryTimedOut {
+            // The combined statement can still finish within its own time limit.
+        }
+        return try query(combined.sql, combined.bindings, transform: transform)
+    }
+
     /// Returns the names of a table's columns, or an empty set if the table does not exist.
     private func columns(of table: String) throws -> Set<String> {
         Set(try query("SELECT name FROM pragma_table_info(?)", [.text(table)]) { $0.text(0) }.compactMap { $0 })
@@ -325,21 +394,30 @@ final class Database {
     }
 
     /// Runs a statement and transforms each row of its result.
+    ///
+    /// The method throws ``StepLimitReached`` if the statement needs more than about `stepLimit` steps.
     @discardableResult
     func query<T>(
         _ sql: String,
         _ bindings: [Binding] = [],
+        stepLimit: Int? = nil,
         transform: (Row) throws -> T
     ) throws -> [T] {
         guard let connection else { throw MailError.connectionClosed }
-        let budget = QueryBudget(timeLimit: queryTimeLimit, deadline: snapshotDeadline, cancellation: cancellation)
+        let budget = QueryBudget(
+            timeLimit: queryTimeLimit,
+            deadline: snapshotDeadline,
+            stepLimit: stepLimit,
+            cancellation: cancellation
+        )
         try budget.check()
         sqlite3_progress_handler(
             connection,
-            1000,
+            Int32(QueryBudget.stepsPerCheck),
             { context in
                 guard let context else { return 1 }
                 let budget = Unmanaged<QueryBudget>.fromOpaque(context).takeUnretainedValue()
+                budget.steps += QueryBudget.stepsPerCheck
                 return budget.shouldStop ? 1 : 0
             },
             Unmanaged.passUnretained(budget).toOpaque()
@@ -350,7 +428,12 @@ final class Database {
         }
 
         var statement: OpaquePointer?
-        defer { sqlite3_finalize(statement) }
+        defer {
+            if statement != nil {
+                stepCount += Int(sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_VM_STEP, 0))
+            }
+            sqlite3_finalize(statement)
+        }
         try checkResult(sqlite3_prepare_v2(connection, sql, -1, &statement, nil), budget: budget)
 
         for (offset, binding) in bindings.enumerated() {
@@ -371,10 +454,13 @@ final class Database {
 
     /// Converts a SQLite result code to an error.
     private func checkResult(_ result: Int32, budget: QueryBudget) throws {
-        try budget.check()
         switch result & 0xff {
         case SQLITE_OK, SQLITE_DONE:
-            return
+            try budget.check()
+        case SQLITE_INTERRUPT:
+            // The progress handler stopped the statement for one of these reasons.
+            try budget.check()
+            throw StepLimitReached()
         case SQLITE_BUSY, SQLITE_LOCKED:
             throw MailError.databaseBusy
         default:
@@ -382,22 +468,35 @@ final class Database {
         }
     }
 
-    /// The time limit and cancellation signal for one statement.
+    /// An error that stops a statement at its step limit.
+    private struct StepLimitReached: Error {}
+
+    /// The time limit, step limit, and cancellation signal for one statement.
     ///
     /// SQLite cannot call the progress handler while it waits for file I/O.
     private final class QueryBudget {
         let deadline: ContinuousClock.Instant
+        let stepLimit: Int?
         let cancellation: Cancellation
+        /// The number of virtual machine steps between two checks of a running statement.
+        static let stepsPerCheck = 1000
+        /// The approximate number of virtual machine steps that the statement has run.
+        var steps = 0
 
         /// Creates a budget that ends at the statement's time limit or at `deadline`, whichever comes first.
-        init(timeLimit: Duration, deadline: ContinuousClock.Instant?, cancellation: Cancellation) {
+        init(timeLimit: Duration, deadline: ContinuousClock.Instant?, stepLimit: Int?, cancellation: Cancellation) {
             let statementDeadline = ContinuousClock.now.advanced(by: timeLimit)
             self.deadline = deadline.map { min($0, statementDeadline) } ?? statementDeadline
+            self.stepLimit = stepLimit
             self.cancellation = cancellation
         }
 
         var shouldStop: Bool {
-            cancellation.isCancelled || ContinuousClock.now >= deadline
+            cancellation.isCancelled || ContinuousClock.now >= deadline || hasReachedStepLimit
+        }
+
+        private var hasReachedStepLimit: Bool {
+            stepLimit.map { steps > $0 } ?? false
         }
 
         func check() throws {

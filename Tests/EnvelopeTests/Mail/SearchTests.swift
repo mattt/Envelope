@@ -347,6 +347,20 @@ extension MailTests {
             }
         }
 
+        @Test("A message without a received date does not make its page fail")
+        func messageWithoutReceivedDate() throws {
+            try store.execute("INSERT INTO messages VALUES (4,1,1,1,NULL,0,'four@example.com')")
+            let database = try Database(root: store.root)
+            // With a limit of 3, message 4 would be the extra row that shows whether another page follows.
+            for (mailboxID, limit) in [(nil, 3), (nil, 30), (.v10(1), 3), (.v10(1), 30)] as [(Mailbox.ID?, Int)] {
+                let result = try database.search(.init(mailboxID: mailboxID, limit: limit))
+                #expect(result.records.map(\.id.rowID) == [3, 2, 1])
+                #expect(result.nextCursor == nil)
+                // The count does not read dates, so that it stays fast.
+                #expect(result.indexedMessageCount == 4)
+            }
+        }
+
         @Test("Mailboxes report accounts from the account map, and tolerate missing metadata")
         func accountLabelsAndMissingMetadata() throws {
             let first = "11111111-1111-4111-8111-111111111111"
