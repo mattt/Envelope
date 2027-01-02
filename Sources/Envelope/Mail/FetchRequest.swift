@@ -46,6 +46,48 @@ extension Message {
         public var endDate: Date?
         /// The read state to match, or `nil` to match both states.
         public var isRead: Bool?
+        /// The flagged state to match, or `nil` to match both states.
+        ///
+        /// Throws ``MailError/unsupportedSchema`` if the store records neither the
+        /// `flagged` column nor the `flags` column.
+        public var isFlagged: Bool?
+        /// The flag color code to match, or `nil` to match any code.
+        ///
+        /// The code is the stored `flag_color` value, not a color name.
+        /// Combine it with ``isFlagged`` set to `true` to match flagged messages of one color.
+        /// Throws ``MailError/unsupportedSchema`` if the store does not record `flag_color`.
+        public var flagColorCode: Int64?
+        /// The urgent state to match, or `nil` to match both states.
+        ///
+        /// Throws ``MailError/unsupportedSchema`` if the store does not record `is_urgent`.
+        public var isUrgent: Bool?
+        /// The deleted state to match, or `nil` to match both states.
+        ///
+        /// Throws ``MailError/unsupportedSchema`` if the store does not record `deleted`.
+        public var isDeleted: Bool?
+        /// The conversation identifier to match, or `nil` to match any conversation.
+        ///
+        /// Throws ``MailError/unsupportedSchema`` if the store does not record `conversation_id`.
+        public var conversationID: Int64?
+        /// The model category code to match, or `nil` to match any category.
+        ///
+        /// The code is the stored `model_category` value, not a category name.
+        /// Throws ``MailError/unsupportedSchema`` if the store does not record `model_category`.
+        public var modelCategory: Int64?
+        /// Whether Mail records a follow-up window for the message, or `nil` to match both.
+        ///
+        /// A follow-up window is a `follow_up_start_date` or `follow_up_end_date`
+        /// that the index records and that is not 0.
+        /// Throws ``MailError/unsupportedSchema`` if the store records neither column.
+        public var hasFollowUp: Bool?
+        /// Whether Mail records a generated summary for the message, or `nil` to match both.
+        ///
+        /// Throws ``MailError/unsupportedSchema`` if the store does not record `generated_summary`.
+        public var hasGeneratedSummary: Bool?
+        /// Whether to read each message's raw generated summary blob from `generated_summaries`.
+        ///
+        /// Defaults to `false`, so summaries are read only when a caller asks for them.
+        public var includesGeneratedSummary: Bool
         /// The maximum number of results, from 1 through ``maximumLimit``.
         public var limit: Int
         /// The position after which results start, or `nil` for the first page.
@@ -66,6 +108,15 @@ extension Message {
         ///   - startDate: The earliest received date to include.
         ///   - endDate: The received date at which the range ends.
         ///   - isRead: The read state to match, or `nil` to match both states.
+        ///   - isFlagged: The flagged state to match, or `nil` to match both states.
+        ///   - flagColorCode: The flag color code to match, or `nil` to match any code.
+        ///   - isUrgent: The urgent state to match, or `nil` to match both states.
+        ///   - isDeleted: The deleted state to match, or `nil` to match both states.
+        ///   - conversationID: The conversation identifier to match, or `nil` to match any conversation.
+        ///   - modelCategory: The model category code to match, or `nil` to match any category.
+        ///   - hasFollowUp: Whether Mail records a follow-up window, or `nil` to match both.
+        ///   - hasGeneratedSummary: Whether Mail records a generated summary, or `nil` to match both.
+        ///   - includesGeneratedSummary: Whether to read each message's generated summary blob.
         ///   - limit: The maximum number of results, from 1 through ``maximumLimit``.
         ///   - cursor: The position after which results start, or `nil` for the first page.
         public init(
@@ -77,6 +128,15 @@ extension Message {
             startDate: Date? = nil,
             endDate: Date? = nil,
             isRead: Bool? = nil,
+            isFlagged: Bool? = nil,
+            flagColorCode: Int64? = nil,
+            isUrgent: Bool? = nil,
+            isDeleted: Bool? = nil,
+            conversationID: Int64? = nil,
+            modelCategory: Int64? = nil,
+            hasFollowUp: Bool? = nil,
+            hasGeneratedSummary: Bool? = nil,
+            includesGeneratedSummary: Bool = false,
             limit: Int = FetchRequest.defaultLimit,
             cursor: Cursor? = nil
         ) {
@@ -88,6 +148,15 @@ extension Message {
             self.startDate = startDate
             self.endDate = endDate
             self.isRead = isRead
+            self.isFlagged = isFlagged
+            self.flagColorCode = flagColorCode
+            self.isUrgent = isUrgent
+            self.isDeleted = isDeleted
+            self.conversationID = conversationID
+            self.modelCategory = modelCategory
+            self.hasFollowUp = hasFollowUp
+            self.hasGeneratedSummary = hasGeneratedSummary
+            self.includesGeneratedSummary = includesGeneratedSummary
             self.limit = limit
             self.cursor = cursor
         }
@@ -168,39 +237,53 @@ extension Message {
         }
 
         /// Returns the SQL for the request and its bound values, in placeholder order.
+        ///
+        /// Throws ``MailError/unsupportedSchema`` if a filter needs a column or table
+        /// that the store's index does not record.
         /// - Parameters:
         ///   - matchesLabels: Whether the mailbox filter also matches label membership.
         ///   - hasAddressNames: Whether the `addresses` table has a `comment` column with display names.
         ///   - usesHomeIndex: Whether a page can start from the messages of ``homeMailboxIDs`` in an index.
         ///     Otherwise, it reads messages by date. The result is the same.
         ///   - countOnly: Whether the statement counts the matches without pagination.
+        ///   - schema: The optional columns that the store's index records.
         func statement(
             matchesLabels: Bool,
             hasAddressNames: Bool = false,
             usesHomeIndex: Bool = false,
-            countOnly: Bool = false
-        ) -> (sql: String, bindings: [Database.Binding]) {
-            var (whereClause, bindings) = filters(
+            countOnly: Bool = false,
+            schema: Database.Schema = .init(columns: [:])
+        ) throws -> (sql: String, bindings: [Database.Binding]) {
+            var (whereClause, bindings) = try filters(
                 matchesLabels: matchesLabels,
                 hasAddressNames: hasAddressNames,
                 usesHomeIndex: usesHomeIndex,
-                countOnly: countOnly
+                countOnly: countOnly,
+                schema: schema
             )
             if !countOnly {
                 bindings.append(pageLimit)
             }
             // Both pages and counts exclude messages whose home mailbox is missing.
-            var joins = ["JOIN mailboxes b ON b.ROWID = m.mailbox"]
-            if !countOnly || subject != nil {
-                joins.append("LEFT JOIN subjects s ON s.ROWID = m.subject")
-            }
-            if !countOnly || sender != nil {
-                joins.append("LEFT JOIN addresses a ON a.ROWID = m.sender")
-            }
+            let joins = Self.joins(
+                includeGlobalData: !countOnly || filtersGlobalData,
+                includeGeneratedSummary: !countOnly && includesGeneratedSummary,
+                includeSubject: !countOnly || subject != nil,
+                includeSender: !countOnly || sender != nil,
+                schema: schema
+            )
             // The plus sign keeps SQLite from reading messages by date instead of from the home mailboxes.
             let order = countOnly ? "" : usesHomeIndex ? Self.sortedPageOrder : Self.pageOrder
+            let columns =
+                countOnly
+                ? "COUNT(*)"
+                : Self.pageColumns(
+                    hasAddressNames: hasAddressNames,
+                    includesGeneratedSummary: includesGeneratedSummary,
+                    schema: schema
+                )
             let sql = """
-                SELECT \(countOnly ? "COUNT(*)" : Self.pageColumns(hasAddressNames: hasAddressNames))
+                SELECT \(columns)
                 FROM messages m
                 \(joins.joined(separator: "\n"))
                 \(whereClause)
@@ -211,7 +294,7 @@ extension Message {
 
         /// Returns the SQL for a page that finds home messages and label messages separately, and its bound values.
         ///
-        /// The statement returns the same rows as ``statement(matchesLabels:hasAddressNames:usesHomeIndex:countOnly:)``
+        /// The statement returns the same rows as ``statement(matchesLabels:hasAddressNames:usesHomeIndex:countOnly:schema:)``
         /// with label matching.
         /// That statement tests messages from the newest to the oldest until the page is full,
         /// so it reads most of the store when the mailbox is small or old.
@@ -221,42 +304,69 @@ extension Message {
         /// - Parameters:
         ///   - mailboxID: The mailbox that holds the messages or applies them as a label.
         ///   - hasAddressNames: Whether the `addresses` table has a `comment` column with display names.
-        func separatePageStatement(mailboxID: Mailbox.ID, hasAddressNames: Bool = false) -> (
+        ///   - schema: The optional columns that the store's index records.
+        func separatePageStatement(
+            mailboxID: Mailbox.ID,
+            hasAddressNames: Bool = false,
+            schema: Database.Schema = .init(columns: [:])
+        ) throws -> (
             sql: String, bindings: [Database.Binding]
         ) {
             var homeRequest = self
             homeRequest.mailboxID = mailboxID
-            let home = homeRequest.filters(matchesLabels: false, hasAddressNames: hasAddressNames)
+            let home = try homeRequest.filters(
+                matchesLabels: false,
+                hasAddressNames: hasAddressNames,
+                schema: schema
+            )
             // The labels subquery replaces the mailbox filter.
             var labelRequest = self
             labelRequest.mailboxID = nil
-            let label = labelRequest.filters(matchesLabels: false, hasAddressNames: hasAddressNames)
+            let label = try labelRequest.filters(
+                matchesLabels: false,
+                hasAddressNames: hasAddressNames,
+                schema: schema
+            )
 
-            let joins = """
-                JOIN mailboxes b ON b.ROWID = m.mailbox
-                LEFT JOIN subjects s ON s.ROWID = m.subject
-                LEFT JOIN addresses a ON a.ROWID = m.sender
-                """
+            let innerJoins = Self.joins(
+                includeGlobalData: filtersGlobalData,
+                includeGeneratedSummary: false,
+                includeSubject: true,
+                includeSender: true,
+                schema: schema
+            ).joined(separator: "\n")
+            let outerJoins = Self.joins(
+                includeGlobalData: true,
+                includeGeneratedSummary: includesGeneratedSummary,
+                includeSubject: true,
+                includeSender: true,
+                schema: schema
+            ).joined(separator: "\n")
             // UNION keeps one row for a message that is in both parts.
             // CROSS JOIN makes SQLite read the labels, and then the page, first,
             // even without index statistics.
+            let columns = Self.pageColumns(
+                hasAddressNames: hasAddressNames,
+                includesGeneratedSummary: includesGeneratedSummary,
+                schema: schema
+            )
             let sql = """
-                SELECT \(Self.pageColumns(hasAddressNames: hasAddressNames))
+                SELECT \(columns)
                 FROM (
                 SELECT * FROM (SELECT m.ROWID AS id FROM messages m
-                \(joins)
+                \(innerJoins)
                 \(home.whereClause)
                 \(Self.pageOrder))
                 UNION
                 SELECT * FROM (SELECT m.ROWID AS id
                 FROM (SELECT DISTINCT message_id FROM labels WHERE mailbox_id = ?) l
                 CROSS JOIN messages m ON m.ROWID = l.message_id
-                \(joins)
+                \(innerJoins)
                 \(label.whereClause)
                 \(Self.pageOrder))
                 ) p
                 CROSS JOIN messages m ON m.ROWID = p.id
-                \(joins)
+                \(outerJoins)
                 \(Self.pageOrder)
                 """
             let bindings =
@@ -266,10 +376,84 @@ extension Message {
             return (sql, bindings)
         }
 
+        private var filtersGlobalData: Bool {
+            modelCategory != nil || hasFollowUp != nil || hasGeneratedSummary != nil
+        }
+
+        private static func joins(
+            includeGlobalData: Bool,
+            includeGeneratedSummary: Bool,
+            includeSubject: Bool,
+            includeSender: Bool,
+            schema: Database.Schema
+        ) -> [String] {
+            var joins = ["JOIN mailboxes b ON b.ROWID = m.mailbox"]
+            if includeSubject {
+                joins.append("LEFT JOIN subjects s ON s.ROWID = m.subject")
+            }
+            if includeSender {
+                joins.append("LEFT JOIN addresses a ON a.ROWID = m.sender")
+            }
+            let hasGlobalData = schema.hasColumn("messages", "global_message_id")
+            if includeGlobalData, hasGlobalData, schema.hasTable("message_global_data") {
+                joins.append("LEFT JOIN message_global_data mgd ON mgd.ROWID = m.global_message_id")
+                if includeGeneratedSummary,
+                    schema.hasColumn("message_global_data", "generated_summary"),
+                    schema.hasColumn("generated_summaries", "summary")
+                {
+                    joins.append("LEFT JOIN generated_summaries gs ON gs.ROWID = mgd.generated_summary")
+                }
+            }
+            return joins
+        }
+
         /// The columns that ``Message`` reads from a page statement.
-        private static func pageColumns(hasAddressNames: Bool) -> String {
-            "m.ROWID, m.mailbox, b.url, s.subject, a.address, m.date_received, m.read, m.message_id, "
-                + (hasAddressNames ? "a.comment" : "NULL")
+        ///
+        /// Optional columns select `NULL` when the store lacks them, or when the caller did not
+        /// ask for generated summaries, so ``Message`` reads the same column positions for every store.
+        private static func pageColumns(
+            hasAddressNames: Bool,
+            includesGeneratedSummary: Bool,
+            schema: Database.Schema
+        ) -> String {
+            func hasColumn(_ table: String, _ column: String) -> Bool {
+                schema.hasColumn(table, column)
+            }
+            func selected(_ expression: String, when present: Bool) -> String {
+                present ? expression : "NULL"
+            }
+            let hasGlobalData = hasColumn("messages", "global_message_id")
+            func globalColumn(_ column: String) -> String {
+                selected("mgd.\(column)", when: hasGlobalData && hasColumn("message_global_data", column))
+            }
+            return [
+                "m.ROWID", "m.mailbox", "b.url", "s.subject", "a.address", "m.date_received", "m.read",
+                "m.message_id",
+                selected("a.comment", when: hasAddressNames),
+                selected("m.flagged", when: hasColumn("messages", "flagged")),
+                selected("m.flag_color", when: hasColumn("messages", "flag_color")),
+                selected("m.flags", when: hasColumn("messages", "flags")),
+                selected("m.is_urgent", when: hasColumn("messages", "is_urgent")),
+                selected("m.deleted", when: hasColumn("messages", "deleted")),
+                selected("m.conversation_id", when: hasColumn("messages", "conversation_id")),
+                selected("m.unsubscribe_type", when: hasColumn("messages", "unsubscribe_type")),
+                selected("m.global_message_id", when: hasGlobalData),
+                globalColumn("model_category"),
+                globalColumn("model_subcategory"),
+                globalColumn("category_is_temporary"),
+                globalColumn("category_model_version"),
+                globalColumn("model_high_impact"),
+                globalColumn("follow_up_start_date"),
+                globalColumn("follow_up_end_date"),
+                globalColumn("message_id_header"),
+                selected(
+                    "gs.summary",
+                    when: includesGeneratedSummary
+                        && hasGlobalData
+                        && hasColumn("message_global_data", "generated_summary")
+                        && hasColumn("generated_summaries", "summary")
+                ),
+            ].joined(separator: ", ")
         }
 
         /// The order and limit of a page statement.
@@ -287,11 +471,22 @@ extension Message {
         /// Returns a `WHERE` clause for the filters and the cursor, and its bound values, in placeholder order.
         ///
         /// The clause is empty if the request has no filters.
-        private func filters(matchesLabels: Bool, hasAddressNames: Bool, usesHomeIndex: Bool = false, countOnly: Bool = false) -> (
+        private func filters(
+            matchesLabels: Bool,
+            hasAddressNames: Bool,
+            usesHomeIndex: Bool = false,
+            countOnly: Bool = false,
+            schema: Database.Schema = .init(columns: [:])
+        ) throws -> (
             whereClause: String, bindings: [Database.Binding]
         ) {
             var conditions: [String] = []
             var bindings: [Database.Binding] = []
+
+            func hasColumn(_ table: String, _ column: String) -> Bool {
+                schema.hasColumn(table, column)
+            }
+            let hasGlobalData = hasColumn("messages", "global_message_id")
 
             if let sender {
                 conditions.append(Self.contains("a.address", sender))
@@ -354,6 +549,75 @@ extension Message {
             if let rowID {
                 conditions.append("m.ROWID = ?")
                 bindings.append(.integer(rowID))
+            }
+            if let isFlagged {
+                if hasColumn("messages", "flagged") {
+                    // The plus sign keeps SQLite from collecting every unflagged message through
+                    // a flagged index before sorting by date. Flagged messages are few, and a count has no order.
+                    conditions.append(isFlagged || countOnly ? "m.flagged = ?" : "+m.flagged = ?")
+                    bindings.append(.integer(isFlagged ? 1 : 0))
+                } else if hasColumn("messages", "flags") {
+                    // Bit 4 of the flags bitfield is the flagged state.
+                    conditions.append(isFlagged ? "(COALESCE(m.flags, 0) & 16) != 0" : "(COALESCE(m.flags, 0) & 16) = 0")
+                } else {
+                    throw MailError.unsupportedSchema
+                }
+            }
+            if let flagColorCode {
+                guard hasColumn("messages", "flag_color") else { throw MailError.unsupportedSchema }
+                conditions.append("m.flag_color = ?")
+                bindings.append(.integer(flagColorCode))
+            }
+            if let isUrgent {
+                guard hasColumn("messages", "is_urgent") else { throw MailError.unsupportedSchema }
+                conditions.append("m.is_urgent = ?")
+                bindings.append(.integer(isUrgent ? 1 : 0))
+            }
+            if let isDeleted {
+                guard hasColumn("messages", "deleted") else { throw MailError.unsupportedSchema }
+                conditions.append("COALESCE(m.deleted, 0) = ?")
+                bindings.append(.integer(isDeleted ? 1 : 0))
+            }
+            if let conversationID {
+                guard hasColumn("messages", "conversation_id") else { throw MailError.unsupportedSchema }
+                if conversationID == 0 {
+                    // Mail defaults conversation_id to 0 for messages outside a thread, which read as nil.
+                    conditions.append("0")
+                } else {
+                    conditions.append("m.conversation_id = ?")
+                    bindings.append(.integer(conversationID))
+                }
+            }
+            if let modelCategory {
+                guard hasGlobalData, hasColumn("message_global_data", "model_category") else {
+                    throw MailError.unsupportedSchema
+                }
+                conditions.append("mgd.model_category = ?")
+                bindings.append(.integer(modelCategory))
+            }
+            if let hasFollowUp {
+                let columns = ["follow_up_start_date", "follow_up_end_date"].filter {
+                    hasGlobalData && hasColumn("message_global_data", $0)
+                }
+                guard !columns.isEmpty else { throw MailError.unsupportedSchema }
+                if hasFollowUp {
+                    conditions.append(
+                        "(" + columns.map { "(mgd.\($0) IS NOT NULL AND mgd.\($0) != 0)" }.joined(separator: " OR ")
+                            + ")"
+                    )
+                } else {
+                    conditions.append(
+                        "(" + columns.map { "(mgd.\($0) IS NULL OR mgd.\($0) = 0)" }.joined(separator: " AND ") + ")"
+                    )
+                }
+            }
+            if let hasGeneratedSummary {
+                guard hasGlobalData, hasColumn("message_global_data", "generated_summary") else {
+                    throw MailError.unsupportedSchema
+                }
+                conditions.append(
+                    hasGeneratedSummary ? "mgd.generated_summary IS NOT NULL" : "mgd.generated_summary IS NULL"
+                )
             }
             if let cursor, !countOnly {
                 // Results are newest first, so the next page starts below the cursor.

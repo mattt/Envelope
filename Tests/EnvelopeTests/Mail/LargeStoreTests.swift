@@ -81,7 +81,7 @@ extension MailTests {
             sourceLocation: SourceLocation = #_sourceLocation
         ) throws {
             let database = try openDatabase()
-            let page = request.statement(matchesLabels: true)
+            let page = try request.statement(matchesLabels: true)
             let combinedPage = try steps(of: database) { try database.query(page.sql, page.bindings) { _ in } }
             let fetch = try steps(of: database) { _ = try database.fetch(request) }
             // The difference covers the statements that read the schema and find the mailbox.
@@ -89,7 +89,7 @@ extension MailTests {
 
             guard includingCount else { return }
             let scope = Message.FetchRequest(mailboxID: request.mailboxID, homeMailboxIDs: request.homeMailboxIDs)
-            let count = scope.statement(matchesLabels: true, countOnly: true)
+            let count = try scope.statement(matchesLabels: true, countOnly: true)
             let combinedCount = try steps(of: database) { try database.query(count.sql, count.bindings) { _ in } }
             let search = try steps(of: database) { _ = try database.search(request) }
             #expect(search < fetch + combinedCount + 500, sourceLocation: sourceLocation)
@@ -173,7 +173,7 @@ extension MailTests {
             let steps = try steps(of: database) { page = try database.fetch(request) }
             #expect(page.map(\.id.rowID) == [1])
             // The last statement runs in full after both limits.
-            let combined = request.statement(matchesLabels: true)
+            let combined = try request.statement(matchesLabels: true)
             let combinedSteps = try self.steps(of: database) { try database.query(combined.sql, combined.bindings) { _ in } }
             let limits = Database.combinedStepLimit + Database.separateStepLimit
             #expect(steps > limits + combinedSteps - 1000)
@@ -198,7 +198,7 @@ extension MailTests {
                 configuration: .init(queryTimeLimit: .seconds(1), snapshotTimeLimit: .seconds(60))
             )
             let request = Message.FetchRequest(subject: "other", mailboxID: .v10(1))
-            let separate = request.separatePageStatement(mailboxID: .v10(1))
+            let separate = try request.separatePageStatement(mailboxID: .v10(1))
             #expect(throws: MailError.queryTimedOut) { try database.query(separate.sql, separate.bindings) { _ in } }
             #expect(try database.fetch(request).map(\.id.rowID) == (0 ..< 30).map { 20_031 - $0 })
         }
@@ -305,7 +305,7 @@ extension MailTests {
             )
             let database = try openDatabase()
             let request = Message.FetchRequest(recipient: "no match", homeMailboxIDs: [.v10(3)])
-            let indexed = request.statement(matchesLabels: true, usesHomeIndex: true)
+            let indexed = try request.statement(matchesLabels: true, usesHomeIndex: true)
             let indexedSteps = try steps(of: database) { try database.query(indexed.sql, indexed.bindings) { _ in } }
             #expect(indexedSteps > Database.separateStepLimit)
             var page: [Message] = []
@@ -327,7 +327,7 @@ extension MailTests {
             if hasStatistics { try store.execute("ANALYZE;") }
             let database = try openDatabase()
             let request = Message.FetchRequest(homeMailboxIDs: Set((11 ... 70).map { .v10($0) }))
-            let indexed = request.statement(matchesLabels: true, usesHomeIndex: true)
+            let indexed = try request.statement(matchesLabels: true, usesHomeIndex: true)
             var rowIDs: [Int64?] = []
             let steps = try steps(of: database) {
                 rowIDs = try database.query(indexed.sql, indexed.bindings) { $0.integer(0) }

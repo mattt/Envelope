@@ -254,13 +254,13 @@ extension MailTests {
         }
 
         @Test("Home mailbox identifiers are bound in ascending order")
-        func homeMailboxIdentifiersAreBound() {
+        func homeMailboxIdentifiersAreBound() throws {
             let request = Message.FetchRequest(homeMailboxIDs: [.v10(7), .v10(3)])
-            let (sql, bindings) = request.statement(matchesLabels: true, countOnly: true)
+            let (sql, bindings) = try request.statement(matchesLabels: true, countOnly: true)
             #expect(sql.contains("m.mailbox IN (?, ?)"))
             #expect(bindings.map { "\($0)" } == ["\(Database.Binding.integer(3))", "\(Database.Binding.integer(7))"])
             let empty = Message.FetchRequest(homeMailboxIDs: [])
-            #expect(empty.statement(matchesLabels: true, countOnly: true).sql.contains("WHERE 0"))
+            #expect(try empty.statement(matchesLabels: true, countOnly: true).sql.contains("WHERE 0"))
         }
 
         @Test("Search results report the local index coverage of their scope")
