@@ -113,6 +113,25 @@ A message matches when its home mailbox is in the set;
 unlike `mailboxID`, the set does not match labels.
 An empty set matches no messages.
 
+A request can also filter by flagged state (`isFlagged`) and flag color code (`flagColorCode`),
+urgent state (`isUrgent`), deleted state (`isDeleted`), conversation (`conversationID`),
+model category (`modelCategory`), follow-up window (`hasFollowUp`),
+and generated summary (`hasGeneratedSummary`).
+Set `includesGeneratedSummary` to `true` to load raw summary blobs into `Message.generatedSummary`;
+summaries stay `nil` by default.
+Message records carry the values the index records for those columns,
+along with `unsubscribeTypeCode`, `globalMessageID`, `messageIDHeader`,
+the model category fields, the follow-up dates, and the raw `generatedSummary` blob.
+A column that a store does not record reads as `nil` on the record;
+a filter that requires a missing column throws `MailError.unsupportedSchema`.
+
+The store also looks messages up by row identifier (`record(forRowID:)`),
+by Message-ID header (`records(forMessageID:)`),
+by global message identifier (`records(forGlobalMessageID:)`),
+and by conversation (`records(forConversationID:)`),
+throwing `MailError.unsupportedSchema` if the required optional column is absent.
+`mailboxCounts()` reports each mailbox's indexed `total`, `unread`, and optional `deleted` counts.
+
 A cursor names the last message of a page,
 so mail that arrives between requests does not shift later pages.
 Mailbox identifiers, message identifiers, and cursors include the store.

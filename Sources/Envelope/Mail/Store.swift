@@ -178,6 +178,60 @@ public actor Store {
         public func record(for identifier: Message.Identifier) throws -> Message {
             try database.record(for: identifier)
         }
+
+        /// Returns the current values of the message with a row identifier.
+        /// - Parameter rowID: The row identifier of the message, in any mailbox.
+        /// - Returns: The message.
+        /// - Throws: ``MailError/messageNotFound`` if no message has the row identifier,
+        ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+        public func record(forRowID rowID: Int64) throws -> Message {
+            try database.record(forRowID: rowID)
+        }
+
+        /// Returns the messages that the index records for a Message-ID header.
+        ///
+        /// The header matches with or without angle brackets.
+        /// - Parameter messageID: The RFC 5322 Message-ID to match.
+        /// - Returns: The matching messages, newest first.
+        /// - Throws: ``MailError/unsupportedSchema`` if the index does not record the header column,
+        ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+        public func records(forMessageID messageID: String) throws -> [Message] {
+            try database.records(forMessageID: messageID)
+        }
+
+        /// Returns the messages that the index records for a global message identifier.
+        /// - Parameter globalMessageID: The value of the index's `global_message_id` column.
+        /// - Returns: The matching messages, newest first.
+        /// - Throws: ``MailError/unsupportedSchema`` if the index does not record `global_message_id`,
+        ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+        public func records(forGlobalMessageID globalMessageID: Int64) throws -> [Message] {
+            try database.records(forGlobalMessageID: globalMessageID)
+        }
+
+        /// Returns the messages of one conversation.
+        /// - Parameters:
+        ///   - conversationID: The value of the index's `conversation_id` column.
+        ///   - limit: The maximum number of messages to return, from 1 through ``Message/FetchRequest/maximumLimit``.
+        /// - Returns: The messages of the conversation, newest first.
+        /// - Throws: ``Message/FetchRequest/ValidationError/limitOutOfRange`` if `limit` is out of range,
+        ///   ``MailError/unsupportedSchema`` if the index does not record `conversation_id`,
+        ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+        public func records(
+            forConversationID conversationID: Int64,
+            limit: Int = Message.FetchRequest.defaultLimit
+        ) throws -> [Message] {
+            try database.records(forConversationID: conversationID, limit: limit)
+        }
+
+        /// Returns the indexed message counts of every mailbox in the index.
+        ///
+        /// The counts describe the local index only.
+        /// A mailbox without indexed messages counts zero.
+        /// - Returns: The counts of each mailbox, by mailbox identifier.
+        /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+        public func mailboxCounts() throws -> [Mailbox.ID: Mailbox.Counts] {
+            try database.mailboxCounts()
+        }
     }
 
     /// The Mail folder, such as `~/Library/Mail`.
@@ -267,6 +321,60 @@ public actor Store {
     ///   another ``MailError``, or `CancellationError`.
     public func record(for identifier: Message.Identifier) throws -> Message {
         try withSnapshot { try $0.record(for: identifier) }
+    }
+
+    /// Returns the current values of the message with a row identifier.
+    /// - Parameter rowID: The row identifier of the message, in any mailbox.
+    /// - Returns: The message.
+    /// - Throws: ``MailError/messageNotFound`` if no message has the row identifier,
+    ///   another ``MailError`` or `CancellationError`.
+    public func record(forRowID rowID: Int64) throws -> Message {
+        try withSnapshot { try $0.record(forRowID: rowID) }
+    }
+
+    /// Returns the messages that the index records for a Message-ID header.
+    ///
+    /// The header matches with or without angle brackets.
+    /// - Parameter messageID: The RFC 5322 Message-ID to match.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: ``MailError/unsupportedSchema`` if the index does not record the header column,
+    ///   another ``MailError`` or `CancellationError`.
+    public func records(forMessageID messageID: String) throws -> [Message] {
+        try withSnapshot { try $0.records(forMessageID: messageID) }
+    }
+
+    /// Returns the messages that the index records for a global message identifier.
+    /// - Parameter globalMessageID: The value of the index's `global_message_id` column.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: ``MailError/unsupportedSchema`` if the index does not record `global_message_id`,
+    ///   another ``MailError`` or `CancellationError`.
+    public func records(forGlobalMessageID globalMessageID: Int64) throws -> [Message] {
+        try withSnapshot { try $0.records(forGlobalMessageID: globalMessageID) }
+    }
+
+    /// Returns the messages of one conversation.
+    /// - Parameters:
+    ///   - conversationID: The value of the index's `conversation_id` column.
+    ///   - limit: The maximum number of messages to return, from 1 through ``Message/FetchRequest/maximumLimit``.
+    /// - Returns: The messages of the conversation, newest first.
+    /// - Throws: ``Message/FetchRequest/ValidationError/limitOutOfRange`` if `limit` is out of range,
+    ///   ``MailError/unsupportedSchema`` if the index does not record `conversation_id`,
+    ///   another ``MailError`` or `CancellationError`.
+    public func records(
+        forConversationID conversationID: Int64,
+        limit: Int = Message.FetchRequest.defaultLimit
+    ) throws -> [Message] {
+        try withSnapshot { try $0.records(forConversationID: conversationID, limit: limit) }
+    }
+
+    /// Returns the indexed message counts of every mailbox in the index.
+    ///
+    /// The counts describe the local index only.
+    /// A mailbox without indexed messages counts zero.
+    /// - Returns: The counts of each mailbox, by mailbox identifier.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    public func mailboxCounts() throws -> [Mailbox.ID: Mailbox.Counts] {
+        try withSnapshot { try $0.mailboxCounts() }
     }
 
     /// Runs several queries in one snapshot of the index.

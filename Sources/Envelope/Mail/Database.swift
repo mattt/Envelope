@@ -35,6 +35,10 @@ final class Database {
     ///
     /// Unlike a time, the number does not depend on other work of the computer.
     private(set) var stepCount = 0
+    /// The optional tables and columns that the index records.
+    ///
+    /// Loading replaces this empty schema once the connection opens.
+    var schema = Schema(columns: [:])
 
     /// Finds the newest store and its index without opening a connection.
     ///
@@ -155,9 +159,40 @@ final class Database {
             } catch MailError.queryFailed {
                 throw MailError.unsupportedSchema
             }
+            schema = try Self.loadSchema(using: self)
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// Loads the columns of the tables that optional reads probe.
+    ///
+    /// A table that the index does not have loads as no columns,
+    /// so a schema check against it is false instead of an error.
+    private static func loadSchema(using database: Database) throws -> Schema {
+        var columns: [String: Set<String>] = [:]
+        for table in ["messages", "message_global_data", "generated_summaries"] {
+            // The table names are constants, so the statement names one directly.
+            columns[table] = Set(try database.query("PRAGMA table_info(\(table))") { $0.text(1) }.compactMap { $0 })
+        }
+        return Schema(columns: columns)
+    }
+
+    /// The optional tables and columns that one index records.
+    struct Schema: Sendable {
+        let columns: [String: Set<String>]
+
+        /// Returns whether the index has a table. Tables outside the probed
+        /// set are not recorded, so they read as absent.
+        func hasTable(_ table: String) -> Bool {
+            guard let columns = columns[table] else { return false }
+            return !columns.isEmpty
+        }
+
+        /// Returns whether the index has a column in a table.
+        func hasColumn(_ table: String, _ column: String) -> Bool {
+            columns[table]?.contains(column) ?? false
         }
     }
 
@@ -212,14 +247,14 @@ final class Database {
                 let counts: [Int64]
                 if let mailboxID = request.mailboxID, try hasLabels {
                     counts = try queryLabeled(
-                        combined: scope.statement(matchesLabels: true, countOnly: true),
+                        combined: try scope.statement(matchesLabels: true, countOnly: true, schema: schema),
                         separate: Message.FetchRequest.labeledCountStatement(
                             mailboxID: mailboxID,
                             homeMailboxIDs: request.homeMailboxIDs
                         )
                     ) { $0.integer(0) ?? 0 }
                 } else {
-                    let (sql, bindings) = scope.statement(matchesLabels: false, countOnly: true)
+                    let (sql, bindings) = try scope.statement(matchesLabels: false, countOnly: true, schema: schema)
                     counts = try query(sql, bindings) { $0.integer(0) ?? 0 }
                 }
                 count = Int(counts.first ?? 0)
@@ -277,7 +312,11 @@ final class Database {
         }
         let hasAddressNames = try columns(of: "addresses").contains("comment")
         let matchesLabels = try hasLabels
-        let combined = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames)
+        let combined = try request.statement(
+            matchesLabels: matchesLabels,
+            hasAddressNames: hasAddressNames,
+            schema: schema
+        )
         // A message without a received date has no place in the order, and would make its whole page fail.
         // SQLite sorts such messages last, so leaving them out here does not end a page early,
         // and a condition in the statement would cost a step for each message that a search tests.
@@ -287,11 +326,20 @@ final class Database {
         }
         var records: [Message]
         if let mailboxID = request.mailboxID, matchesLabels {
-            let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: hasAddressNames)
+            let separate = try request.separatePageStatement(
+                mailboxID: mailboxID,
+                hasAddressNames: hasAddressNames,
+                schema: schema
+            )
             records = try queryLabeled(combined: combined, separate: separate, transform: transform).compactMap { $0 }
         } else if request.homeMailboxIDs != nil {
             // The messages of a small or old account are far from the newest ones.
-            let indexed = request.statement(matchesLabels: matchesLabels, hasAddressNames: hasAddressNames, usesHomeIndex: true)
+            let indexed = try request.statement(
+                matchesLabels: matchesLabels,
+                hasAddressNames: hasAddressNames,
+                usesHomeIndex: true,
+                schema: schema
+            )
             records = try queryLabeled(combined: combined, separate: indexed, separateStepLimit: nil, transform: transform)
                 .compactMap { $0 }
         } else {
@@ -318,6 +366,91 @@ final class Database {
             throw MailError.messageNotFound
         }
         return record
+    }
+
+    /// Returns the current values of the message with a row identifier.
+    /// - Parameter rowID: The row identifier of the message, in any mailbox.
+    /// - Returns: The message.
+    /// - Throws: ``MailError/messageNotFound`` if no message has the row identifier,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func record(forRowID rowID: Int64) throws -> Message {
+        guard let record = try fetch(.init(rowID: rowID)).first else {
+            throw MailError.messageNotFound
+        }
+        return record
+    }
+
+    /// Returns the messages that the index records for a Message-ID header.
+    ///
+    /// The header matches with or without angle brackets.
+    /// - Parameter messageID: The RFC 5322 Message-ID to match.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: ``MailError/unsupportedSchema`` if the index does not record the header column,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forMessageID messageID: String) throws -> [Message] {
+        var request = Message.FetchRequest()
+        request.messageIDHeader = messageID
+        return try fetch(request)
+    }
+
+    /// Returns the messages that the index records for a global message identifier.
+    /// - Parameter globalMessageID: The value of the index's `global_message_id` column.
+    /// - Returns: The matching messages, newest first.
+    /// - Throws: ``MailError/unsupportedSchema`` if the index does not record `global_message_id`,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(forGlobalMessageID globalMessageID: Int64) throws -> [Message] {
+        var request = Message.FetchRequest()
+        request.globalMessageID = globalMessageID
+        return try fetch(request)
+    }
+
+    /// Returns the messages of one conversation.
+    /// - Parameters:
+    ///   - conversationID: The value of the index's `conversation_id` column.
+    ///   - limit: The maximum number of messages to return, from 1 through ``Message/FetchRequest/maximumLimit``.
+    /// - Returns: The messages of the conversation, newest first.
+    /// - Throws: ``Message/FetchRequest/ValidationError/limitOutOfRange`` if `limit` is out of range,
+    ///   ``MailError/unsupportedSchema`` if the index does not record `conversation_id`,
+    ///   another ``MailError`` if the index cannot be read, or `CancellationError`.
+    func records(
+        forConversationID conversationID: Int64,
+        limit: Int = Message.FetchRequest.defaultLimit
+    ) throws -> [Message] {
+        try fetch(.init(conversationID: conversationID, limit: limit))
+    }
+
+    /// Returns the indexed message counts of every mailbox in the index.
+    ///
+    /// The counts describe the local index only.
+    /// A mailbox without indexed messages counts zero.
+    /// - Returns: The counts of each mailbox, by mailbox identifier.
+    /// - Throws: A ``MailError`` if the index cannot be read, or `CancellationError`.
+    func mailboxCounts() throws -> [Mailbox.ID: Mailbox.Counts] {
+        let hasDeleted = schema.hasColumn("messages", "deleted")
+        let unread =
+            hasDeleted
+            ? "SUM(CASE WHEN m.ROWID IS NOT NULL AND COALESCE(m.read, 0) = 0 AND COALESCE(m.deleted, 0) = 0 THEN 1 ELSE 0 END)"
+            : "SUM(CASE WHEN m.ROWID IS NOT NULL AND m.read = 0 THEN 1 ELSE 0 END)"
+        let deleted =
+            hasDeleted
+            ? "SUM(CASE WHEN m.ROWID IS NOT NULL AND COALESCE(m.deleted, 0) = 1 THEN 1 ELSE 0 END)" : "NULL"
+        let rows = try query(
+            """
+            SELECT b.ROWID, COUNT(m.ROWID), \(unread), \(deleted)
+            FROM mailboxes b LEFT JOIN messages m ON m.mailbox = b.ROWID
+            GROUP BY b.ROWID ORDER BY b.ROWID
+            """
+        ) { rows in
+            (
+                Mailbox.ID(store: versionURL.lastPathComponent, rowID: rows.integer(0) ?? 0),
+                Mailbox.Counts(
+                    total: Int(rows.integer(1) ?? 0),
+                    unread: Int(rows.integer(2) ?? 0),
+                    deleted: rows.integer(3).map(Int.init)
+                )
+            )
+        }
+        return Dictionary(rows, uniquingKeysWith: { first, _ in first })
     }
 
     /// A Boolean value that indicates whether the store has a `labels` table.
@@ -550,6 +683,12 @@ extension Database {
 
         func double(_ column: Int32) -> Double? {
             isNull(column) ? nil : sqlite3_column_double(statement, column)
+        }
+
+        /// Returns the column as bytes, whether the value is stored as a blob or as text.
+        func blob(_ column: Int32) -> Data? {
+            guard !isNull(column), let pointer = sqlite3_column_blob(statement, column) else { return nil }
+            return Data(bytes: pointer, count: Int(sqlite3_column_bytes(statement, column)))
         }
 
         private func isNull(_ column: Int32) -> Bool {

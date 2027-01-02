@@ -102,12 +102,12 @@ extension MailTests {
                 let mailboxID = try #require(request.mailboxID)
                 var seen: Set<Int64> = []
                 while true {
-                    let combined = request.statement(matchesLabels: true, hasAddressNames: true)
-                    let separate = request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: true)
+                    let combined = try request.statement(matchesLabels: true, hasAddressNames: true)
+                    let separate = try request.separatePageStatement(mailboxID: mailboxID, hasAddressNames: true)
                     let expected = try database.query(combined.sql, combined.bindings) { try message($0) }.compactMap { $0 }
                     let actual = try database.query(separate.sql, separate.bindings) { try message($0) }.compactMap { $0 }
                     try #require(actual == expected, "\(request)")
-                    let indexed = request.statement(matchesLabels: true, hasAddressNames: true, usesHomeIndex: true)
+                    let indexed = try request.statement(matchesLabels: true, hasAddressNames: true, usesHomeIndex: true)
                     let fromIndex = try database.query(indexed.sql, indexed.bindings) { try message($0) }.compactMap { $0 }
                     try #require(fromIndex == expected, "\(request)")
 
